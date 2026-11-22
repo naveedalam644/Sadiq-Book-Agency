@@ -14,7 +14,7 @@ import {
   type DocumentData,
 } from 'firebase/firestore';
 import { db } from '../config/firebase';
-import type { CustomerDocument, CustomerType } from '../types/database';
+import type { CustomerDocument, CustomerType, CustomerSubAccount } from '../types/database';
 import { logAuditEvent } from './auditService';
 import { setCustomerOpeningBalanceTransaction } from './ledgerService';
 import {
@@ -229,6 +229,7 @@ export interface CreateCustomerInput {
   portalCode?: string;
   portalPassword?: string;
   portalEnabled?: boolean;
+  subAccounts?: CustomerSubAccount[];
 }
 
 export const createCustomer = async (
@@ -238,13 +239,7 @@ export const createCustomer = async (
 ): Promise<CustomerDocument> => {
   if (!db) throw new Error('Firestore not initialized');
 
-  // Validate phone uniqueness if phone is provided
-  if (input.phone.trim()) {
-    const isUnique = await checkCustomerPhoneUnique(input.phone);
-    if (!isUnique) {
-      throw new Error(`A customer with phone number "${input.phone}" is already registered.`);
-    }
-  }
+  // Contact phone number can be shared across multiple shops/accounts (e.g. same wholesaler owner)
 
   const custRef = doc(collection(db, 'customers'));
   const now = new Date().toISOString();
@@ -274,6 +269,7 @@ export const createCustomer = async (
     portalCode,
     portalPassword,
     portalEnabled,
+    subAccounts: input.subAccounts || [],
     createdAt: now,
     updatedAt: now,
   };
@@ -320,12 +316,7 @@ export const updateCustomer = async (
   const existing = await getCustomerById(id);
   if (!existing) throw new Error('Customer not found');
 
-  if (updates.phone && updates.phone.trim() !== existing.phone) {
-    const isUnique = await checkCustomerPhoneUnique(updates.phone, id);
-    if (!isUnique) {
-      throw new Error(`A customer with phone number "${updates.phone}" is already registered.`);
-    }
-  }
+  // Contact phone number can be shared across multiple shops/accounts (e.g. same wholesaler owner)
 
   const payload: Partial<CustomerDocument> = {
     updatedAt: new Date().toISOString(),
@@ -351,6 +342,7 @@ export const updateCustomer = async (
   if (updates.portalCode !== undefined) payload.portalCode = updates.portalCode.trim().toLowerCase();
   if (updates.portalPassword !== undefined) payload.portalPassword = updates.portalPassword.trim();
   if (updates.portalEnabled !== undefined) payload.portalEnabled = updates.portalEnabled;
+  if (updates.subAccounts !== undefined) payload.subAccounts = updates.subAccounts;
 
   const docRef = doc(db, 'customers', id);
   await updateDoc(docRef, payload);
@@ -423,4 +415,127 @@ export const deleteCustomer = async (
     userEmail
   );
 };
+
+export const addCustomerSubAccount = async (
+  customerId: string,
+  subAccount: {
+    name: string;
+    contactPerson?: string;
+    phone?: string;
+    address?: string;
+    city?: string;
+  },
+  userId = 'system',
+  userEmail = 'admin@sadiqbookagency.com'
+): Promise<CustomerSubAccount> => {
+  if (!db || !customerId) throw new Error('Firestore not initialized or invalid customer ID');
+
+  const customer = await getCustomerById(customerId);
+  if (!customer) throw new Error('Customer not found');
+
+  const newSubAccount: CustomerSubAccount = {
+    id: `sub_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`,
+    name: subAccount.name.trim(),
+    contactPerson: subAccount.contactPerson?.trim() || undefined,
+    phone: subAccount.phone?.trim() || undefined,
+    address: subAccount.address?.trim() || undefined,
+    city: subAccount.city?.trim() || undefined,
+    createdAt: new Date().toISOString(),
+  };
+
+  const existingSubAccounts = Array.isArray(customer.subAccounts) ? customer.subAccounts : [];
+  const updatedSubAccounts = [...existingSubAccounts, newSubAccount];
+
+  const docRef = doc(db, 'customers', customerId);
+  await updateDoc(docRef, {
+    subAccounts: updatedSubAccounts,
+    updatedAt: new Date().toISOString(),
+  });
+  invalidateCustomerCache();
+
+  await logAuditEvent(
+    'ADD_SUB_ACCOUNT',
+    'customers',
+    `Added sub-account "${newSubAccount.name}" for customer: ${customer.name}`,
+    customerId,
+    userId,
+    userEmail
+  );
+
+  return newSubAccount;
+};
+
+export const updateCustomerSubAccount = async (
+  customerId: string,
+  subAccountId: string,
+  updates: Partial<Omit<CustomerSubAccount, 'id' | 'createdAt'>>,
+  userId = 'system',
+  userEmail = 'admin@sadiqbookagency.com'
+): Promise<void> => {
+  if (!db || !customerId) throw new Error('Firestore not initialized or invalid customer ID');
+
+  const customer = await getCustomerById(customerId);
+  if (!customer) throw new Error('Customer not found');
+
+  const existingSubAccounts = Array.isArray(customer.subAccounts) ? customer.subAccounts : [];
+  const updatedSubAccounts = existingSubAccounts.map((sub) => {
+    if (sub.id !== subAccountId) return sub;
+    return {
+      ...sub,
+      ...(updates.name !== undefined && { name: updates.name.trim() }),
+      ...(updates.contactPerson !== undefined && { contactPerson: updates.contactPerson.trim() || undefined }),
+      ...(updates.phone !== undefined && { phone: updates.phone.trim() || undefined }),
+      ...(updates.address !== undefined && { address: updates.address.trim() || undefined }),
+      ...(updates.city !== undefined && { city: updates.city.trim() || undefined }),
+    };
+  });
+
+  const docRef = doc(db, 'customers', customerId);
+  await updateDoc(docRef, {
+    subAccounts: updatedSubAccounts,
+    updatedAt: new Date().toISOString(),
+  });
+  invalidateCustomerCache();
+
+  await logAuditEvent(
+    'UPDATE_SUB_ACCOUNT',
+    'customers',
+    `Updated sub-account "${subAccountId}" for customer: ${customer.name}`,
+    customerId,
+    userId,
+    userEmail
+  );
+};
+
+export const deleteCustomerSubAccount = async (
+  customerId: string,
+  subAccountId: string,
+  userId = 'system',
+  userEmail = 'admin@sadiqbookagency.com'
+): Promise<void> => {
+  if (!db || !customerId) throw new Error('Firestore not initialized or invalid customer ID');
+
+  const customer = await getCustomerById(customerId);
+  if (!customer) throw new Error('Customer not found');
+
+  const existingSubAccounts = Array.isArray(customer.subAccounts) ? customer.subAccounts : [];
+  const updatedSubAccounts = existingSubAccounts.filter((sub) => sub.id !== subAccountId);
+
+  const docRef = doc(db, 'customers', customerId);
+  await updateDoc(docRef, {
+    subAccounts: updatedSubAccounts,
+    updatedAt: new Date().toISOString(),
+  });
+  invalidateCustomerCache();
+
+  await logAuditEvent(
+    'DELETE_SUB_ACCOUNT',
+    'customers',
+    `Deleted sub-account "${subAccountId}" from customer: ${customer.name}`,
+    customerId,
+    userId,
+    userEmail
+  );
+};
+
 

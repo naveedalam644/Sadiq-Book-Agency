@@ -23,6 +23,7 @@ import {
 } from 'lucide-react';
 import { WhatsAppIcon } from '../common/WhatsAppIcon';
 import { Modal } from '../common/Modal';
+import { Input } from '../common/Input';
 import { Badge } from '../common/Badge';
 import { Button } from '../common/Button';
 import { WhatsAppMessageModal } from '../common/WhatsAppMessageModal';
@@ -36,6 +37,10 @@ import {
   syncCustomerPortal,
   buildCustomerPortalWhatsAppMessage,
 } from '../../services/customerPortalService';
+import {
+  addCustomerSubAccount,
+  deleteCustomerSubAccount,
+} from '../../services/customerService';
 import { useAuth } from '../../hooks/useAuth';
 import { useToast } from '../../hooks/useToast';
 import type {
@@ -74,19 +79,84 @@ export const CustomerDetailModal: React.FC<CustomerDetailModalProps> = ({
   onOpenDiscountModal,
   onDelete,
 }) => {
-  const { isAdmin } = useAuth();
+  const { isAdmin, currentUser } = useAuth();
   const { success: toastSuccess, error: toastError } = useToast();
-  const [activeTab, setActiveTab] = useState<'overview' | 'discounts' | 'invoices' | 'ledger'>('overview');
+  const [activeTab, setActiveTab] = useState<'overview' | 'sub_accounts' | 'discounts' | 'invoices' | 'ledger'>('overview');
   const [discounts, setDiscounts] = useState<CustomerDiscountDocument[]>([]);
   const [ledgerEntries, setLedgerEntries] = useState<CustomerLedgerDocument[]>([]);
   const [invoices, setInvoices] = useState<CustomerInvoiceFifoItem[]>([]);
   const [invoiceFilter, setInvoiceFilter] = useState<'all_outstanding' | 'due_soon' | 'overdue' | 'paid'>('all_outstanding');
+  const [subAccountFilter, setSubAccountFilter] = useState<string>('all');
   const [editingDueDateSale, setEditingDueDateSale] = useState<SaleDocument | null>(null);
   const [isBillModalOpen, setIsBillModalOpen] = useState(false);
   const [loadingData, setLoadingData] = useState(false);
   const [deletingDiscountId, setDeletingDiscountId] = useState<string | null>(null);
   const [copiedPortal, setCopiedPortal] = useState(false);
   const [isSyncingPortal, setIsSyncingPortal] = useState(false);
+
+  // Sub-Accounts management state
+  const [isAddSubModalOpen, setIsAddSubModalOpen] = useState(false);
+  const [subName, setSubName] = useState('');
+  const [subContact, setSubContact] = useState('');
+  const [subPhone, setSubPhone] = useState('');
+  const [subCity, setSubCity] = useState('');
+  const [isSavingSub, setIsSavingSub] = useState(false);
+  const [deletingSubId, setDeletingSubId] = useState<string | null>(null);
+
+  const handleAddSubAccount = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!customer || !subName.trim()) return;
+    setIsSavingSub(true);
+    try {
+      const activeUid = currentUser?.uid || 'admin';
+      const activeEmail = currentUser?.email || 'admin@sadiqbookagency.com';
+      const newSub = await addCustomerSubAccount(
+        customer.id,
+        {
+          name: subName.trim(),
+          contactPerson: subContact.trim() || undefined,
+          phone: subPhone.trim() || undefined,
+          city: subCity.trim() || undefined,
+        },
+        activeUid,
+        activeEmail
+      );
+      if (!customer.subAccounts) customer.subAccounts = [];
+      customer.subAccounts.push(newSub);
+      toastSuccess(`Sub-shop "${newSub.name}" added successfully.`);
+      setIsAddSubModalOpen(false);
+      setSubName('');
+      setSubContact('');
+      setSubPhone('');
+      setSubCity('');
+    } catch (err: any) {
+      toastError(err?.message || 'Failed to add sub-shop');
+    } finally {
+      setIsSavingSub(false);
+    }
+  };
+
+  const handleDeleteSubAccount = async (subId: string, subShopName: string) => {
+    if (!customer) return;
+    if (!window.confirm(`Are you sure you want to remove sub-shop "${subShopName}"? All historical invoices will remain safely intact in the database.`)) {
+      return;
+    }
+    setDeletingSubId(subId);
+    try {
+      const activeUid = currentUser?.uid || 'admin';
+      const activeEmail = currentUser?.email || 'admin@sadiqbookagency.com';
+      await deleteCustomerSubAccount(customer.id, subId, activeUid, activeEmail);
+      customer.subAccounts = (customer.subAccounts || []).filter((s) => s.id !== subId);
+      if (subAccountFilter === subId) {
+        setSubAccountFilter('all');
+      }
+      toastSuccess(`Sub-shop "${subShopName}" removed.`);
+    } catch (err: any) {
+      toastError(err?.message || 'Failed to remove sub-shop');
+    } finally {
+      setDeletingSubId(null);
+    }
+  };
 
   // WhatsApp & Invoice Share State
   const [isWhatsAppModalOpen, setIsWhatsAppModalOpen] = useState(false);
@@ -166,6 +236,13 @@ export const CustomerDetailModal: React.FC<CustomerDetailModalProps> = ({
   const isOverCreditLimit = creditLimit > 0 && currentBal > creditLimit;
 
   const filteredInvoices = invoices.filter((inv) => {
+    if (subAccountFilter !== 'all') {
+      if (subAccountFilter === 'direct') {
+        if (inv.sale.subAccountId) return false;
+      } else if (inv.sale.subAccountId !== subAccountFilter) {
+        return false;
+      }
+    }
     if (invoiceFilter === 'all_outstanding') return inv.remainingBalance > 0;
     if (invoiceFilter === 'due_soon') return inv.remainingBalance > 0 && inv.dueStatus === 'due_soon';
     if (invoiceFilter === 'overdue') return inv.remainingBalance > 0 && inv.dueStatus === 'overdue';
@@ -345,6 +422,20 @@ export const CustomerDetailModal: React.FC<CustomerDetailModalProps> = ({
           >
             Profile & Terms
           </button>
+          {customer.type === 'wholesaler' && (
+            <button
+              type="button"
+              onClick={() => setActiveTab('sub_accounts')}
+              className={`px-3 py-1.5 text-xs font-semibold rounded-lg transition flex items-center gap-1.5 ${
+                activeTab === 'sub_accounts'
+                  ? 'bg-[#071F49] text-white shadow-xs'
+                  : 'text-slate-600 hover:text-slate-900 hover:bg-slate-100'
+              }`}
+            >
+              <Building2 className="w-3.5 h-3.5" />
+              <span>Sub-Shops / Accounts ({customer.subAccounts?.length || 0})</span>
+            </button>
+          )}
           <button
             type="button"
             onClick={() => setActiveTab('discounts')}
@@ -562,6 +653,135 @@ export const CustomerDetailModal: React.FC<CustomerDetailModalProps> = ({
           </div>
         )}
 
+        {/* TAB: SUB-SHOPS & CLIENT ACCOUNTS (WHOLESALER ONLY) */}
+        {activeTab === 'sub_accounts' && customer.type === 'wholesaler' && (
+          <div className="space-y-4">
+            <div className="flex items-center justify-between flex-wrap gap-2">
+              <div>
+                <h4 className="text-sm font-bold text-slate-900">Registered Sub-Shops & Client Accounts</h4>
+                <p className="text-xs text-slate-500">
+                  Schools, client shops, or branches that order books through {customer.shopName || customer.name}.
+                </p>
+              </div>
+              <Button
+                variant="gold"
+                size="sm"
+                onClick={() => setIsAddSubModalOpen(true)}
+                leftIcon={<Plus className="w-3 h-3 text-[#071F49]" />}
+              >
+                Add Sub-Shop / Branch
+              </Button>
+            </div>
+
+            {/* Sub-Shops Overview Metrics */}
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+              <div className="p-3 bg-blue-50/70 border border-blue-200 rounded-xl">
+                <span className="text-[10px] font-bold uppercase text-blue-800 block">Total Sub-Shops</span>
+                <span className="text-lg font-black text-blue-950 block mt-0.5">
+                  {customer.subAccounts?.length || 0} Accounts
+                </span>
+                <span className="text-[10px] text-blue-600">Client shops/branches</span>
+              </div>
+              <div className="p-3 bg-slate-50 border border-slate-200 rounded-xl">
+                <span className="text-[10px] font-bold uppercase text-slate-500 block">Total Sub-Shop Invoices</span>
+                <span className="text-lg font-black text-slate-900 block mt-0.5">
+                  {invoices.filter((i) => Boolean(i.sale.subAccountId)).length} Bills
+                </span>
+                <span className="text-[10px] text-slate-500">
+                  Total Billed: {formatCurrency(invoices.filter((i) => Boolean(i.sale.subAccountId)).reduce((sum, i) => sum + (i.sale.grandTotal || 0), 0))}
+                </span>
+              </div>
+              <div className="p-3 bg-rose-50/60 border border-rose-200 rounded-xl">
+                <span className="text-[10px] font-bold uppercase text-rose-700 block">Remaining Debt on Sub-Shops</span>
+                <span className="text-lg font-black text-rose-900 block mt-0.5">
+                  {formatCurrency(invoices.filter((i) => Boolean(i.sale.subAccountId)).reduce((sum, i) => sum + (i.remainingBalance || 0), 0))}
+                </span>
+                <span className="text-[10px] text-rose-600">Included in main wholesaler balance</span>
+              </div>
+            </div>
+
+            {/* Sub-Shops Table */}
+            <div className="border border-slate-200 rounded-xl overflow-hidden bg-white shadow-xs">
+              <div className="overflow-x-auto">
+                <table className="w-full text-xs text-left">
+                  <thead className="bg-slate-100/70 uppercase font-semibold text-slate-600 border-b border-slate-200">
+                    <tr>
+                      <th className="px-3 py-2.5">Sub-Shop / Client Name</th>
+                      <th className="px-3 py-2.5">Contact Person & Phone</th>
+                      <th className="px-3 py-2.5">City / Area</th>
+                      <th className="px-3 py-2.5 text-center">Invoices</th>
+                      <th className="px-3 py-2.5 text-right">Total Billed</th>
+                      <th className="px-3 py-2.5 text-right text-rose-700">Pending Debt</th>
+                      <th className="px-3 py-2.5 text-center w-28">Actions</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {(!customer.subAccounts || customer.subAccounts.length === 0) ? (
+                      <tr>
+                        <td colSpan={7} className="text-center py-8 text-slate-400">
+                          No sub-shops or client accounts registered yet. Click "Add Sub-Shop / Branch" above to add shops like KPK BOOK STORE or BOOK LAND AGENCY.
+                        </td>
+                      </tr>
+                    ) : (
+                      customer.subAccounts.map((sub) => {
+                        const subInvs = invoices.filter((i) => i.sale.subAccountId === sub.id);
+                        const billedTotal = subInvs.reduce((sum, i) => sum + (i.sale.grandTotal || 0), 0);
+                        const debtTotal = subInvs.reduce((sum, i) => sum + (i.remainingBalance || 0), 0);
+                        return (
+                          <tr key={sub.id} className="hover:bg-slate-50/50 transition">
+                            <td className="px-3 py-2.5">
+                              <span className="font-bold text-slate-900 block">{sub.name}</span>
+                              <span className="font-mono text-[10px] text-slate-400">ID: {sub.id}</span>
+                            </td>
+                            <td className="px-3 py-2.5 text-slate-600">
+                              <span className="font-medium text-slate-800 block">{sub.contactPerson || '—'}</span>
+                              <span className="font-mono text-[10.5px] text-slate-500">{sub.phone || '—'}</span>
+                            </td>
+                            <td className="px-3 py-2.5 text-slate-600">
+                              {sub.city || sub.address || '—'}
+                            </td>
+                            <td className="px-3 py-2.5 text-center font-bold font-mono text-slate-800">
+                              {subInvs.length}
+                            </td>
+                            <td className="px-3 py-2.5 text-right font-mono font-bold text-slate-800">
+                              {formatCurrency(billedTotal)}
+                            </td>
+                            <td className="px-3 py-2.5 text-right font-mono font-black text-rose-700">
+                              {formatCurrency(debtTotal)}
+                            </td>
+                            <td className="px-3 py-2.5 text-center whitespace-nowrap space-x-1">
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setSubAccountFilter(sub.id);
+                                  setActiveTab('invoices');
+                                }}
+                                className="px-2 py-1 text-[10.5px] font-bold text-blue-700 bg-blue-50 hover:bg-blue-100 rounded border border-blue-200 transition cursor-pointer"
+                                title="View invoices for this sub-shop"
+                              >
+                                Invoices ({subInvs.length})
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => handleDeleteSubAccount(sub.id, sub.name)}
+                                disabled={deletingSubId === sub.id}
+                                className="p-1 text-slate-400 hover:text-rose-600 transition disabled:opacity-40 cursor-pointer"
+                                title="Delete sub-shop"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                              </button>
+                            </td>
+                          </tr>
+                        );
+                      })
+                    )}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          </div>
+        )}
+
         {/* TAB 2: CUSTOM PRODUCT DISCOUNTS */}
         {activeTab === 'discounts' && (
           <div className="space-y-3">
@@ -698,6 +918,25 @@ export const CustomerDetailModal: React.FC<CustomerDetailModalProps> = ({
                 </button>
               </div>
 
+              {customer.type === 'wholesaler' && (customer.subAccounts?.length || 0) > 0 && (
+                <div className="flex items-center gap-1.5 bg-blue-50/80 border border-blue-200 px-2 py-1 rounded-lg text-xs">
+                  <span className="font-bold text-blue-900 text-[11px]">Sub-Shop:</span>
+                  <select
+                    value={subAccountFilter}
+                    onChange={(e) => setSubAccountFilter(e.target.value)}
+                    className="bg-white border border-blue-200 rounded px-1.5 py-0.5 text-xs font-semibold text-slate-800 focus:outline-none focus:ring-1 focus:ring-blue-500"
+                  >
+                    <option value="all">All Invoices ({invoices.length})</option>
+                    <option value="direct">Direct (Main Shop) ({invoices.filter((i) => !i.sale.subAccountId).length})</option>
+                    {customer.subAccounts?.map((sub) => (
+                      <option key={sub.id} value={sub.id}>
+                        {sub.name} ({invoices.filter((i) => i.sale.subAccountId === sub.id).length})
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              )}
+
               {customer.type !== 'parchon' && (
                 <div className="flex items-center gap-2">
                   <Button
@@ -752,7 +991,13 @@ export const CustomerDetailModal: React.FC<CustomerDetailModalProps> = ({
                       filteredInvoices.map((inv) => (
                         <tr key={inv.sale.id} className="hover:bg-slate-50/50 transition">
                           <td className="px-3 py-2.5 font-mono font-bold text-slate-900 whitespace-nowrap">
-                            {inv.sale.invoiceNo}
+                            <div>{inv.sale.invoiceNo}</div>
+                            {inv.sale.subAccountName && (
+                              <div className="inline-flex items-center gap-1 mt-0.5 px-1.5 py-0.5 bg-blue-50 text-blue-800 border border-blue-200 rounded text-[9.5px] font-sans font-semibold">
+                                <Building2 className="w-2.5 h-2.5" />
+                                {inv.sale.subAccountName}
+                              </div>
+                            )}
                           </td>
                           <td className="px-3 py-2.5 text-slate-500 whitespace-nowrap">
                             {(inv.sale.saleDate || inv.sale.createdAt).split('T')[0]}
@@ -882,7 +1127,15 @@ export const CustomerDetailModal: React.FC<CustomerDetailModalProps> = ({
                           <td className="px-3 py-2.5 font-mono font-bold text-slate-700 whitespace-nowrap">
                             {l.referenceInvoiceNo || l.referenceReceiptNo || '—'}
                           </td>
-                          <td className="px-3 py-2.5 text-slate-800">{l.description}</td>
+                          <td className="px-3 py-2.5 text-slate-800">
+                            <div>{l.description}</div>
+                            {l.subAccountName && (
+                              <div className="inline-flex items-center gap-1 mt-0.5 px-1.5 py-0.5 bg-blue-50 text-blue-800 border border-blue-200 rounded text-[9.5px] font-sans font-semibold">
+                                <Building2 className="w-2.5 h-2.5" />
+                                {l.subAccountName}
+                              </div>
+                            )}
+                          </td>
                           <td className="px-3 py-2.5 text-right font-mono font-bold text-rose-700">
                             {l.entryType === 'debit' ? formatCurrency(l.amount) : '—'}
                           </td>
@@ -962,6 +1215,65 @@ export const CustomerDetailModal: React.FC<CustomerDetailModalProps> = ({
                 })
           }
         />
+      )}
+      {/* Sub-Account Creation Modal */}
+      {isAddSubModalOpen && customer && (
+        <Modal
+          isOpen={isAddSubModalOpen}
+          onClose={() => setIsAddSubModalOpen(false)}
+          title={`Add Sub-Shop / Branch for ${customer.shopName || customer.name}`}
+          description="Register a client shop, school, or branch that orders books through this wholesaler."
+          size="md"
+        >
+          <form onSubmit={handleAddSubAccount} className="space-y-3.5">
+            <Input
+              label="Sub-Shop / Client Business Name *"
+              placeholder="e.g. KPK BOOK STORE"
+              value={subName}
+              onChange={(e) => setSubName(e.target.value)}
+              required
+              autoFocus
+            />
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <Input
+                label="Contact Person Name"
+                placeholder="e.g. Muhammad Asif"
+                value={subContact}
+                onChange={(e) => setSubContact(e.target.value)}
+              />
+              <Input
+                label="Mobile / Phone Number"
+                placeholder="e.g. 0300-1234567"
+                value={subPhone}
+                onChange={(e) => setSubPhone(e.target.value)}
+              />
+            </div>
+            <Input
+              label="City / District / Area"
+              placeholder="e.g. Peshawar, Mardan, Swat"
+              value={subCity}
+              onChange={(e) => setSubCity(e.target.value)}
+            />
+            <div className="flex items-center justify-end gap-2 pt-2 border-t border-slate-200">
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={() => setIsAddSubModalOpen(false)}
+              >
+                Cancel
+              </Button>
+              <Button
+                type="submit"
+                variant="gold"
+                size="sm"
+                isLoading={isSavingSub}
+              >
+                Save Sub-Shop
+              </Button>
+            </div>
+          </form>
+        </Modal>
       )}
     </Modal>
   );

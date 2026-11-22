@@ -25,7 +25,12 @@ import {
   PauseCircle,
   X,
   ScanBarcode,
+  Building2,
 } from 'lucide-react';
+import { Modal } from '../components/common/Modal';
+import { Input } from '../components/common/Input';
+import { Button } from '../components/common/Button';
+import { addCustomerSubAccount } from '../services/customerService';
 import { WhatsAppIcon } from '../components/common/WhatsAppIcon';
 import { useAuth } from '../hooks/useAuth';
 import { usePOSCart } from '../hooks/usePOSCart';
@@ -113,6 +118,8 @@ export const POS: React.FC = () => {
     removeItem,
     clearCart,
     setCustomer,
+    selectedSubAccount,
+    setSelectedSubAccount,
     setCustomDiscounts,
     notes,
     setNotes,
@@ -238,6 +245,51 @@ export const POS: React.FC = () => {
   const [activeAdminOverride, setActiveAdminOverride] = useState<AdminCreditOverride | undefined>(undefined);
   const [customDueDate, setCustomDueDate] = useState<string>('');
   const [mobileTab, setMobileTab] = useState<'catalog' | 'cart'>('catalog');
+
+  // Sub-Account / Client Shop on-the-fly creation state
+  const [isAddSubAccountModalOpen, setIsAddSubAccountModalOpen] = useState(false);
+  const [newSubShopName, setNewSubShopName] = useState('');
+  const [newSubContactPerson, setNewSubContactPerson] = useState('');
+  const [newSubPhone, setNewSubPhone] = useState('');
+  const [newSubCity, setNewSubCity] = useState('');
+  const [isSavingSubAccount, setIsSavingSubAccount] = useState(false);
+
+  const handleCreateSubAccount = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!customer || !newSubShopName.trim()) return;
+    setIsSavingSubAccount(true);
+    try {
+      const activeUid = firebaseUser?.uid || currentUser?.uid || 'cashier';
+      const activeEmail = firebaseUser?.email || currentUser?.email || 'admin@sadiqbookagency.com';
+      const createdSub = await addCustomerSubAccount(
+        customer.id,
+        {
+          name: newSubShopName.trim(),
+          contactPerson: newSubContactPerson.trim() || undefined,
+          phone: newSubPhone.trim() || undefined,
+          city: newSubCity.trim() || undefined,
+        },
+        activeUid,
+        activeEmail
+      );
+      const updatedCustomer: CustomerDocument = {
+        ...customer,
+        subAccounts: [...(customer.subAccounts || []), createdSub],
+      };
+      setCustomer(updatedCustomer, 'wholesaler');
+      setSelectedSubAccount(createdSub);
+      toastSuccess(`Sub-shop "${createdSub.name}" added and selected.`);
+      setIsAddSubAccountModalOpen(false);
+      setNewSubShopName('');
+      setNewSubContactPerson('');
+      setNewSubPhone('');
+      setNewSubCity('');
+    } catch (err: any) {
+      toastError(err?.message || 'Failed to add sub-shop');
+    } finally {
+      setIsSavingSubAccount(false);
+    }
+  };
 
   // Hardware USB/Bluetooth Barcode Scanner Gun listener
   useBarcodeScanner({
@@ -1638,6 +1690,41 @@ export const POS: React.FC = () => {
             </button>
           </div>
 
+          {/* Sub-Party / Sub-Shop Selector for Wholesaler */}
+          {customer && customerType === 'wholesaler' && (
+            <div className="bg-blue-50/90 border-b border-blue-200 py-1 px-2 shrink-0 flex items-center justify-between gap-1.5 text-xs">
+              <div className="flex items-center gap-1.5 min-w-0 flex-1">
+                <Building2 className="w-3.5 h-3.5 text-blue-800 shrink-0" />
+                <span className="text-[10px] font-bold text-blue-950 shrink-0">Sub-Party:</span>
+                <select
+                  value={selectedSubAccount?.id || ''}
+                  onChange={(e) => {
+                    const found = customer.subAccounts?.find((s) => s.id === e.target.value);
+                    setSelectedSubAccount(found || null);
+                  }}
+                  disabled={isReadOnly}
+                  className="text-[10.5px] font-semibold bg-white border border-blue-300 rounded px-1.5 py-0.5 text-slate-800 focus:outline-none focus:ring-1 focus:ring-blue-600 flex-1 max-w-[200px] truncate"
+                >
+                  <option value="">Direct (Main Shop / Self)</option>
+                  {customer.subAccounts?.map((sub) => (
+                    <option key={sub.id} value={sub.id}>
+                      {sub.name} {sub.city ? `(${sub.city})` : ''}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <button
+                type="button"
+                onClick={() => setIsAddSubAccountModalOpen(true)}
+                disabled={isReadOnly}
+                title="Add new sub-shop or client account for this wholesaler"
+                className="text-[10px] font-bold text-blue-800 hover:text-blue-950 bg-white hover:bg-blue-100 border border-blue-300 px-1.5 py-0.5 rounded transition cursor-pointer shrink-0"
+              >
+                + Sub-Shop
+              </button>
+            </div>
+          )}
+
           {/* Series & Publisher Bulk Discount Toolbar (Apply % to Series with 1-Click) */}
           <div className="bg-slate-100/90 border-b border-slate-200 py-1 px-2 shrink-0 text-xs space-y-0.5">
             <div className="flex items-center justify-between text-[10.5px] font-bold text-slate-700">
@@ -2463,6 +2550,65 @@ export const POS: React.FC = () => {
           title="POS Camera Barcode Scanner"
           instructions="Point mobile camera at book barcode. Scanned books will automatically be added to your bill."
         />
+      )}
+
+      {isAddSubAccountModalOpen && customer && (
+        <Modal
+          isOpen={isAddSubAccountModalOpen}
+          onClose={() => setIsAddSubAccountModalOpen(false)}
+          title={`Add Sub-Shop / Account for ${customer.shopName || customer.name}`}
+          description="Register a client shop, school, or branch that orders through this wholesaler."
+          size="md"
+        >
+          <form onSubmit={handleCreateSubAccount} className="space-y-3.5">
+            <Input
+              label="Shop / Business Name *"
+              placeholder="e.g. KPK BOOK STORE"
+              value={newSubShopName}
+              onChange={(e) => setNewSubShopName(e.target.value)}
+              required
+              autoFocus
+            />
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <Input
+                label="Contact Person Name"
+                placeholder="e.g. Muhammad Asif"
+                value={newSubContactPerson}
+                onChange={(e) => setNewSubContactPerson(e.target.value)}
+              />
+              <Input
+                label="Contact Mobile / Phone"
+                placeholder="e.g. 0300-1234567"
+                value={newSubPhone}
+                onChange={(e) => setNewSubPhone(e.target.value)}
+              />
+            </div>
+            <Input
+              label="City / Area"
+              placeholder="e.g. Peshawar, Mardan"
+              value={newSubCity}
+              onChange={(e) => setNewSubCity(e.target.value)}
+            />
+            <div className="flex items-center justify-end gap-2 pt-2 border-t border-slate-200">
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={() => setIsAddSubAccountModalOpen(false)}
+              >
+                Cancel
+              </Button>
+              <Button
+                type="submit"
+                variant="gold"
+                size="sm"
+                isLoading={isSavingSubAccount}
+              >
+                Save & Select Sub-Shop
+              </Button>
+            </div>
+          </form>
+        </Modal>
       )}
     </div>
   );

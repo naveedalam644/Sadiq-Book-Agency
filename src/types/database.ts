@@ -20,6 +20,16 @@ export interface UserDocument {
 // 2. Customers Collection ('customers')
 export type CustomerType = 'wholesaler' | 'parchon' | 'marketshop';
 
+export interface CustomerSubAccount {
+  id: string; // Unique identifier (e.g. "sub_xxxx")
+  name: string; // e.g. "KPK BOOK STORE", "BOOK LAND AGENCY"
+  contactPerson?: string;
+  phone?: string;
+  address?: string;
+  city?: string;
+  createdAt: string;
+}
+
 export interface CustomerDocument {
   id: string;
   name: string;
@@ -39,6 +49,7 @@ export interface CustomerDocument {
   portalCode?: string; // Unique URL token for customer read-only Khata portal (e.g. wh-9a8b7c6d)
   portalPassword?: string; // Access PIN / password assigned by store for portal entry
   portalEnabled?: boolean; // Whether the customer's online Khata portal is active
+  subAccounts?: CustomerSubAccount[]; // Wholesaler-managed sub-shops or client accounts
   createdAt: string;
   updatedAt: string;
 }
@@ -359,6 +370,8 @@ export interface SaleDocument {
   customerType: CustomerType;
   customerId?: string; // Empty / undefined for Parchon (cash walk-in)
   customerName: string;
+  subAccountId?: string; // Optional: sub-account/shop under wholesaler
+  subAccountName?: string; // Optional: sub-account/shop name snapshot
   items: SaleItem[];
   subtotal: number;
   totalDiscount: number;
@@ -467,6 +480,8 @@ export interface CustomerLedgerDocument {
   description: string;
   amount: number;
   runningBalance: number;
+  subAccountId?: string;
+  subAccountName?: string;
   recordedByUserId: string;
   recordedByEmail?: string;
   date: string;

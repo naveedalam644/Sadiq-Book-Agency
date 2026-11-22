@@ -4,6 +4,7 @@ import type {
   CustomerDocument,
   CustomerDiscountDocument,
   CustomerType,
+  CustomerSubAccount,
   ItemClassification,
 } from '../types/database';
 import { resolveEffectivePrice } from '../services/discountService';
@@ -133,6 +134,7 @@ export const usePOSCart = (options: UsePOSCartOptions = {}) => {
 
   const [customerType, setCustomerTypeState] = useState<CustomerType>('parchon');
   const [customer, setCustomerState] = useState<CustomerDocument | null>(null);
+  const [selectedSubAccount, setSelectedSubAccount] = useState<CustomerSubAccount | null>(null);
   const [items, setItems] = useState<POSCartItem[]>([]);
   const [notes, setNotesState] = useState<string>('');
   const [cartError, setCartError] = useState<string | null>(null);
@@ -1195,6 +1197,7 @@ export const usePOSCart = (options: UsePOSCartOptions = {}) => {
 
     const resolvedType = targetType || (newCustomer ? newCustomer.type : 'parchon');
     setCustomerState(newCustomer);
+    setSelectedSubAccount(null);
     setCustomerTypeState(resolvedType);
 
     // Recalculate all existing cart items against new customer hierarchy
@@ -1238,6 +1241,7 @@ export const usePOSCart = (options: UsePOSCartOptions = {}) => {
 
     // 3. Reset in-memory cart state
     setItems([]);
+    setSelectedSubAccount(null);
     setNotesState('');
     setCartError(null);
 
@@ -1289,6 +1293,8 @@ export const usePOSCart = (options: UsePOSCartOptions = {}) => {
       customerType,
       customerId: customer?.id || '',
       customerName: customer ? (customer.shopName || customer.name) : 'Counter Cash Customer',
+      subAccountId: selectedSubAccount?.id || undefined,
+      subAccountName: selectedSubAccount?.name || undefined,
       items: items.map((i) => ({
         productId: i.productId,
         quantity: i.quantity,
@@ -1301,7 +1307,7 @@ export const usePOSCart = (options: UsePOSCartOptions = {}) => {
       customDueDate: customDueDate?.trim() || undefined,
       notes: notes.trim() || undefined,
     };
-  }, [items, lockStatus, session, customerType, customer, notes, cleanTerm, store]);
+  }, [items, lockStatus, session, customerType, customer, selectedSubAccount, notes, cleanTerm, store]);
 
   const withSubmissionGuard = useCallback(async <T>(action: () => Promise<T>): Promise<T> => {
     if (isSubmittingRef.current) {
@@ -1320,6 +1326,7 @@ export const usePOSCart = (options: UsePOSCartOptions = {}) => {
     session,
     customerType,
     customer,
+    selectedSubAccount,
     items,
     notes,
     subtotal,
@@ -1351,6 +1358,7 @@ export const usePOSCart = (options: UsePOSCartOptions = {}) => {
     removeItem,
     clearCart,
     setCustomer,
+    setSelectedSubAccount,
     setCustomDiscounts,
     setNotes,
     claimTerminalOwnership,

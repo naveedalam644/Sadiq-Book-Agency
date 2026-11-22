@@ -288,6 +288,8 @@ export interface ProcessSaleInput {
   customerType: CustomerType;
   customerId?: string; // Optional for Parchon
   customerName: string;
+  subAccountId?: string; // Optional: sub-account/shop under wholesaler
+  subAccountName?: string; // Optional: sub-account name snapshot
   items: ProcessSaleItemInput[];
   cashTendered: number; // Physical cash received
   paymentMethod: 'cash' | 'bank_transfer' | 'credit';
@@ -938,6 +940,8 @@ export const processSaleTransaction = async (
       customerType: input.customerType,
       customerId: customerDoc?.id || '',
       customerName: input.customerName.trim() || (customerDoc ? customerDoc.name : 'Counter Cash Customer'),
+      subAccountId: input.subAccountId || undefined,
+      subAccountName: input.subAccountName?.trim() || undefined,
       items: saleItems,
       subtotal,
       totalDiscount,
@@ -1020,10 +1024,15 @@ export const processSaleTransaction = async (
         customerName: customerDoc.shopName || customerDoc.name,
         entryType: 'debit', // Debit = debt added
         referenceInvoiceNo: invoiceNo,
-        description:
-          paymentApplied > 0
-            ? `Sale Invoice #${invoiceNo} (Bill: Rs. ${grandTotal}, Cash: Rs. ${paymentApplied}, Khata: Rs. ${balanceAddedToCredit})`
-            : `Sale Invoice #${invoiceNo}`,
+        subAccountId: input.subAccountId || undefined,
+        subAccountName: input.subAccountName?.trim() || undefined,
+        description: input.subAccountName
+          ? (paymentApplied > 0
+              ? `Sale Invoice #${invoiceNo} for ${input.subAccountName} (Bill: Rs. ${grandTotal}, Cash: Rs. ${paymentApplied}, Khata: Rs. ${balanceAddedToCredit})`
+              : `Sale Invoice #${invoiceNo} for ${input.subAccountName}`)
+          : (paymentApplied > 0
+              ? `Sale Invoice #${invoiceNo} (Bill: Rs. ${grandTotal}, Cash: Rs. ${paymentApplied}, Khata: Rs. ${balanceAddedToCredit})`
+              : `Sale Invoice #${invoiceNo}`),
         amount: balanceAddedToCredit,
         runningBalance: newCustomerBalance,
         recordedByUserId: effectiveOperatorId,

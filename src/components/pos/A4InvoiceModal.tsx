@@ -241,6 +241,12 @@ export const A4InvoiceModal: React.FC<A4InvoiceModalProps> = ({
                     {sale.customerName || 'Walk-in Cash Customer'}
                   </span>
                 </div>
+                {sale.subAccountName && (
+                  <div className="flex justify-between">
+                    <span className="font-bold">Sub-Party:</span>
+                    <span className="font-black truncate max-w-[130px]">{sale.subAccountName}</span>
+                  </div>
+                )}
                 {sale.customerType && (
                   <div className="flex justify-between">
                     <span className="font-bold">Party Type:</span>
@@ -475,6 +481,14 @@ export const A4InvoiceModal: React.FC<A4InvoiceModalProps> = ({
                         {sale.customerName || 'Walk-in Cash Customer'}
                       </span>
                     </div>
+                    {sale.subAccountName && (
+                      <div className="flex">
+                        <span className="w-24 font-bold text-blue-900">Sub-Party:</span>
+                        <span className="font-black text-blue-950 uppercase">
+                          {sale.subAccountName}
+                        </span>
+                      </div>
+                    )}
                     <div className="flex">
                       <span className="w-24 font-bold text-slate-700">Type:</span>
                       <span className="font-semibold text-black capitalize">
