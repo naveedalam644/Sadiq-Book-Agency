@@ -322,17 +322,24 @@ export const matchesPublisherHierarchy = (
   if (!publisherFilter || publisherFilter === 'all') return true;
 
   const targetId = publisherFilter.trim();
+  const targetIdLower = targetId.toLowerCase();
   const targetName = (publisherName || '').trim().toLowerCase();
 
-  // 1. Direct ID match
-  if (product.publisherId && (product.publisherId === targetId || product.publisherId.toLowerCase() === targetId.toLowerCase())) {
-    return true;
+  // 1. Direct ID match or dedicated publisherId comparison
+  if (product.publisherId) {
+    const prodPubId = product.publisherId.trim().toLowerCase();
+    if (prodPubId === targetIdLower) return true;
+    if (targetName && product.publisherName && product.publisherName.trim().toLowerCase() === targetName) {
+      return true;
+    }
+    // Product explicitly belongs to a different publisher -> strictly reject!
+    return false;
   }
 
+  // 2. Fallback for legacy catalog entries lacking publisherId
   const prodPubName = (product.publisherName || '').trim().toLowerCase();
   const prodAuthorPub = (product.authorOrPublisher || '').trim().toLowerCase();
 
-  // 2. Direct name match from publisherName parameter
   if (targetName) {
     if (prodPubName && (prodPubName === targetName || prodPubName.includes(targetName) || targetName.includes(prodPubName))) {
       return true;
@@ -342,19 +349,21 @@ export const matchesPublisherHierarchy = (
     }
   }
 
-  // 3. Fallback: targetId is itself a publisher name (legacy or name-based filters)
-  const targetIdLower = targetId.toLowerCase();
-  if (prodPubName && (prodPubName === targetIdLower || prodPubName.includes(targetIdLower) || targetIdLower.includes(prodPubName))) {
-    return true;
-  }
-  if (prodAuthorPub && (prodAuthorPub === targetIdLower || prodAuthorPub.includes(targetIdLower) || targetIdLower.includes(prodAuthorPub))) {
-    return true;
+  if (targetIdLower) {
+    if (prodPubName && (prodPubName === targetIdLower || prodPubName.includes(targetIdLower) || targetIdLower.includes(prodPubName))) {
+      return true;
+    }
+    if (prodAuthorPub && (prodAuthorPub === targetIdLower || prodAuthorPub.includes(targetIdLower) || targetIdLower.includes(prodAuthorPub))) {
+      return true;
+    }
   }
 
-  // 4. Moon Light code detection in SKU (BK-MOO / MNL)
-  if (targetName.includes('moon light') || targetName.includes('moonlight') || targetIdLower.includes('moon')) {
-    if (product.sku && (product.sku.toUpperCase().includes('MOO') || product.sku.toUpperCase().includes('MNL'))) {
-      return true;
+  // Moon Light fallback code detection in SKU only if product has NO explicit publisherId and no conflicting publisher name
+  if (!prodPubName && !prodAuthorPub) {
+    if (targetName.includes('moon light') || targetName.includes('moonlight') || targetIdLower.includes('moon')) {
+      if (product.sku && (product.sku.toUpperCase().includes('MOO') || product.sku.toUpperCase().includes('MNL'))) {
+        return true;
+      }
     }
   }
 
@@ -377,47 +386,59 @@ export const matchesSeriesHierarchy = (
   if (!seriesFilter || seriesFilter === 'all') return true;
 
   const targetId = seriesFilter.trim();
+  const targetIdLower = targetId.toLowerCase();
   const targetName = (seriesName || '').trim().toLowerCase();
 
-  // 1. Direct ID match
-  if (product.seriesId && (product.seriesId === targetId || product.seriesId.toLowerCase() === targetId.toLowerCase())) {
-    return true;
+  // 1. Direct ID match or dedicated seriesId comparison
+  if (product.seriesId) {
+    const prodSerId = product.seriesId.trim().toLowerCase();
+    if (prodSerId === targetIdLower) return true;
+    if (targetName && product.seriesName && product.seriesName.trim().toLowerCase() === targetName) {
+      return true;
+    }
+    // Product explicitly belongs to a different series -> strictly reject!
+    return false;
   }
 
+  // 2. If product has seriesName (without seriesId)
   const prodSerName = (product.seriesName || '').trim().toLowerCase();
+  if (prodSerName) {
+    if (targetName) {
+      if (prodSerName === targetName || prodSerName.includes(targetName) || targetName.includes(prodSerName)) {
+        return true;
+      }
+      const targetNorm = normalizeSeriesString(targetName);
+      const prodNorm = normalizeSeriesString(prodSerName);
+      if (prodNorm && (prodNorm === targetNorm || prodNorm.includes(targetNorm) || targetNorm.includes(prodNorm))) {
+        return true;
+      }
+    }
+    if (prodSerName === targetIdLower || prodSerName.includes(targetIdLower)) {
+      return true;
+    }
+    // Product explicitly has a different seriesName -> reject!
+    return false;
+  }
 
-  // 2. Name match (exact, substring, or normalized)
-  if (targetName) {
-    if (prodSerName && (prodSerName === targetName || prodSerName.includes(targetName) || targetName.includes(prodSerName))) {
+  // 3. Fallback for legacy products with neither seriesId nor seriesName:
+  // Only match if the title contains the complete series name (no loose prefix slices)
+  if (targetName && targetName.length >= 3) {
+    const titleLower = (product.title || '').toLowerCase();
+    if (titleLower.includes(targetName)) {
       return true;
     }
-    if (product.title && product.title.toLowerCase().includes(targetName)) {
-      return true;
-    }
-    // Normalized comparison (handling typos like eSCHOLOFY vs Eschoolify)
     const targetNorm = normalizeSeriesString(targetName);
-    const prodNorm = normalizeSeriesString(prodSerName);
     const titleNorm = normalizeSeriesString(product.title);
-    if (prodNorm && (prodNorm === targetNorm || prodNorm.includes(targetNorm) || targetNorm.includes(prodNorm))) {
-      return true;
-    }
-    if (titleNorm && (titleNorm.includes(targetNorm) || (targetNorm.length >= 4 && titleNorm.includes(targetNorm.slice(0, 5))))) {
+    if (titleNorm && targetNorm.length >= 4 && titleNorm.includes(targetNorm)) {
       return true;
     }
   }
 
-  // 3. Fallback: targetId is series name
-  const targetIdLower = targetId.toLowerCase();
-  if (prodSerName && (prodSerName === targetIdLower || prodSerName.includes(targetIdLower))) {
-    return true;
-  }
-  if (product.title && product.title.toLowerCase().includes(targetIdLower)) {
-    return true;
-  }
-  const targetIdNorm = normalizeSeriesString(targetId);
-  const titleNorm = normalizeSeriesString(product.title);
-  if (titleNorm && (titleNorm.includes(targetIdNorm) || (targetIdNorm.length >= 4 && titleNorm.includes(targetIdNorm.slice(0, 5))))) {
-    return true;
+  if (targetIdLower && targetIdLower.length >= 3) {
+    const titleLower = (product.title || '').toLowerCase();
+    if (titleLower.includes(targetIdLower)) {
+      return true;
+    }
   }
 
   return false;

@@ -20,6 +20,7 @@ import {
   Copy,
   Check,
   RefreshCw,
+  Edit2,
 } from 'lucide-react';
 import { WhatsAppIcon } from '../common/WhatsAppIcon';
 import { Modal } from '../common/Modal';
@@ -58,6 +59,7 @@ import {
   getCustomerInvoicesWithFifoBalances,
   type CustomerInvoiceFifoItem,
 } from '../../services/dueDateService';
+import { updateSaleSubAccount } from '../../services/saleService';
 import { EditDueDateModal } from '../sales/EditDueDateModal';
 import { CustomerBillModal } from './CustomerBillModal';
 import { formatCurrency } from '../../utils/formatters';
@@ -163,6 +165,139 @@ export const CustomerDetailModal: React.FC<CustomerDetailModalProps> = ({
   const [whatsAppMessageType, setWhatsAppMessageType] = useState<'outstanding_balance' | 'account_statement' | 'invoice'>('outstanding_balance');
   const [selectedInvoiceForA4, setSelectedInvoiceForA4] = useState<SaleDocument | null>(null);
   const [selectedInvoiceForWhatsApp, setSelectedInvoiceForWhatsApp] = useState<SaleDocument | null>(null);
+
+  // Edit Invoice Sub-Shop & Details State
+  const [editingInvoiceSale, setEditingInvoiceSale] = useState<SaleDocument | null>(null);
+  const [editSubAccountId, setEditSubAccountId] = useState<string>('');
+  const [editNotes, setEditNotes] = useState<string>('');
+  const [editDueDate, setEditDueDate] = useState<string>('');
+  const [isSavingInvoiceEdit, setIsSavingInvoiceEdit] = useState<boolean>(false);
+
+  // Inline Add New Sub-Shop inside Edit Invoice Modal
+  const [isAddingNewSubInline, setIsAddingNewSubInline] = useState(false);
+  const [inlineSubName, setInlineSubName] = useState('');
+  const [inlineSubContact, setInlineSubContact] = useState('');
+  const [inlineSubPhone, setInlineSubPhone] = useState('');
+  const [inlineSubCity, setInlineSubCity] = useState('');
+  const [isSavingInlineSub, setIsSavingInlineSub] = useState(false);
+
+  const handleOpenEditInvoice = (sale: SaleDocument) => {
+    setEditingInvoiceSale(sale);
+    setEditSubAccountId(sale.subAccountId || '');
+    setEditNotes(sale.notes || '');
+    setEditDueDate(sale.dueDate || '');
+    setIsAddingNewSubInline(false);
+    setInlineSubName('');
+    setInlineSubContact('');
+    setInlineSubPhone('');
+    setInlineSubCity('');
+  };
+
+  const handleSaveInvoiceEdit = async () => {
+    if (!editingInvoiceSale || !customer) return;
+    setIsSavingInvoiceEdit(true);
+    try {
+      const selectedSub = customer.subAccounts?.find((s) => s.id === editSubAccountId);
+      const newSubAccountId = selectedSub ? selectedSub.id : undefined;
+      const newSubAccountName = selectedSub ? selectedSub.name : undefined;
+
+      await updateSaleSubAccount({
+        saleId: editingInvoiceSale.id,
+        invoiceNo: editingInvoiceSale.invoiceNo,
+        subAccountId: newSubAccountId,
+        subAccountName: newSubAccountName,
+        notes: editNotes,
+        dueDate: editDueDate,
+        updatedByUserId: currentUser?.uid || 'admin',
+        updatedByEmail: currentUser?.email || 'admin@sadiqbookagency.com',
+      });
+
+      // Update in-memory invoices list
+      setInvoices((prev) =>
+        prev.map((inv) => {
+          if (inv.sale.id === editingInvoiceSale.id || inv.sale.invoiceNo === editingInvoiceSale.invoiceNo) {
+            return {
+              ...inv,
+              sale: {
+                ...inv.sale,
+                subAccountId: newSubAccountId,
+                subAccountName: newSubAccountName,
+                notes: editNotes || undefined,
+                dueDate: editDueDate || undefined,
+              },
+            };
+          }
+          return inv;
+        })
+      );
+
+      // Update in-memory ledger entries
+      setLedgerEntries((prev) =>
+        prev.map((entry) => {
+          if (entry.referenceInvoiceNo === editingInvoiceSale.invoiceNo) {
+            const cleanDesc = entry.description ? entry.description.replace(/\s+for\s+[^(]+(\(|$)/, '$1') : '';
+            const matchBill = cleanDesc.match(/(\(Bill:.*\))/);
+            const newDesc = newSubAccountName
+              ? (matchBill
+                  ? `Sale Invoice #${editingInvoiceSale.invoiceNo} for ${newSubAccountName} ${matchBill[1]}`
+                  : `Sale Invoice #${editingInvoiceSale.invoiceNo} for ${newSubAccountName}`)
+              : cleanDesc;
+            return {
+              ...entry,
+              subAccountId: newSubAccountId,
+              subAccountName: newSubAccountName,
+              description: newDesc,
+            };
+          }
+          return entry;
+        })
+      );
+
+      toastSuccess(`Invoice #${editingInvoiceSale.invoiceNo} updated successfully.`);
+      setEditingInvoiceSale(null);
+    } catch (err: any) {
+      toastError(err?.message || 'Failed to update invoice details');
+    } finally {
+      setIsSavingInvoiceEdit(false);
+    }
+  };
+
+  const handleAddInlineSubAccount = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!customer || !inlineSubName.trim()) {
+      toastError('Sub-Shop Name is required.');
+      return;
+    }
+    setIsSavingInlineSub(true);
+    try {
+      const activeUid = currentUser?.uid || 'admin';
+      const activeEmail = currentUser?.email || 'admin@sadiqbookagency.com';
+      const newSub = await addCustomerSubAccount(
+        customer.id,
+        {
+          name: inlineSubName.trim(),
+          contactPerson: inlineSubContact.trim() || undefined,
+          phone: inlineSubPhone.trim() || undefined,
+          city: inlineSubCity.trim() || undefined,
+        },
+        activeUid,
+        activeEmail
+      );
+      if (!customer.subAccounts) customer.subAccounts = [];
+      customer.subAccounts.push(newSub);
+      setEditSubAccountId(newSub.id);
+      setIsAddingNewSubInline(false);
+      setInlineSubName('');
+      setInlineSubContact('');
+      setInlineSubPhone('');
+      setInlineSubCity('');
+      toastSuccess(`Sub-shop "${newSub.name}" added and assigned.`);
+    } catch (err: any) {
+      toastError(err?.message || 'Failed to add sub-shop');
+    } finally {
+      setIsSavingInlineSub(false);
+    }
+  };
 
   const handleSharePortalWhatsApp = () => {
     if (!customer) return;
@@ -1043,6 +1178,14 @@ export const CustomerDetailModal: React.FC<CustomerDetailModalProps> = ({
                             >
                               <WhatsAppIcon className="w-3.5 h-3.5" />
                             </button>
+                            <button
+                              type="button"
+                              onClick={() => handleOpenEditInvoice(inv.sale)}
+                              className="p-1 text-amber-600 hover:text-amber-800 hover:bg-amber-50 rounded-lg transition"
+                              title="Edit Invoice / Reassign Sub-Shop"
+                            >
+                              <Edit2 className="w-3.5 h-3.5" />
+                            </button>
                             {isAdmin && (
                               <button
                                 type="button"
@@ -1273,6 +1416,177 @@ export const CustomerDetailModal: React.FC<CustomerDetailModalProps> = ({
               </Button>
             </div>
           </form>
+        </Modal>
+      )}
+
+      {/* Edit Invoice Sub-Shop & Details Modal */}
+      {editingInvoiceSale && (
+        <Modal
+          isOpen={Boolean(editingInvoiceSale)}
+          onClose={() => !isSavingInvoiceEdit && setEditingInvoiceSale(null)}
+          title={`Edit Invoice - ${editingInvoiceSale.invoiceNo}`}
+          description="Reassign sub-shop account, adjust payment due date, or update order notes."
+          size="md"
+          footer={
+            <div className="flex items-center justify-end gap-2 w-full">
+              <Button
+                variant="outline"
+                size="sm"
+                type="button"
+                onClick={() => setEditingInvoiceSale(null)}
+                disabled={isSavingInvoiceEdit}
+              >
+                Cancel
+              </Button>
+              <Button
+                variant="gold"
+                size="sm"
+                type="button"
+                onClick={handleSaveInvoiceEdit}
+                isLoading={isSavingInvoiceEdit}
+              >
+                Save Changes
+              </Button>
+            </div>
+          }
+        >
+          <div className="space-y-4">
+            {/* Invoice Overview Banner */}
+            <div className="bg-slate-50 p-3 rounded-xl border border-slate-200 grid grid-cols-2 gap-2 text-xs">
+              <div>
+                <span className="text-slate-400 block text-[10px] uppercase font-bold">Invoice #</span>
+                <span className="font-mono font-bold text-slate-800">{editingInvoiceSale.invoiceNo}</span>
+              </div>
+              <div>
+                <span className="text-slate-400 block text-[10px] uppercase font-bold">Customer</span>
+                <span className="font-bold text-slate-800 truncate block">{customer?.shopName || customer?.name}</span>
+              </div>
+              <div>
+                <span className="text-slate-400 block text-[10px] uppercase font-bold">Grand Total</span>
+                <span className="font-mono font-bold text-slate-900">{formatCurrency(editingInvoiceSale.grandTotal)}</span>
+              </div>
+              <div>
+                <span className="text-slate-400 block text-[10px] uppercase font-bold">Currently Assigned Shop</span>
+                <span className="font-semibold text-blue-700">
+                  {editingInvoiceSale.subAccountName || 'Direct (Main Shop)'}
+                </span>
+              </div>
+            </div>
+
+            {/* Sub-Shop Assignment Field */}
+            <div>
+              <div className="flex items-center justify-between mb-1">
+                <label className="text-xs font-bold text-slate-700 flex items-center gap-1.5">
+                  <Building2 className="w-3.5 h-3.5 text-[#071F49]" />
+                  <span>Assigned Sub-Shop / Branch Account</span>
+                </label>
+                {customer?.type === 'wholesaler' && !isAddingNewSubInline && (
+                  <button
+                    type="button"
+                    onClick={() => setIsAddingNewSubInline(true)}
+                    className="text-[11px] font-bold text-blue-600 hover:text-blue-800 hover:underline flex items-center gap-0.5 cursor-pointer"
+                  >
+                    <Plus className="w-3 h-3" />
+                    <span>New Sub-Shop</span>
+                  </button>
+                )}
+              </div>
+
+              {!isAddingNewSubInline ? (
+                <select
+                  value={editSubAccountId}
+                  onChange={(e) => setEditSubAccountId(e.target.value)}
+                  className="w-full text-xs bg-white border border-slate-300 rounded-lg p-2 text-slate-800 focus:outline-none focus:border-[#071F49]"
+                >
+                  <option value="">Direct (Main Wholesaler / No Sub-Shop)</option>
+                  {customer?.subAccounts?.map((sub) => (
+                    <option key={sub.id} value={sub.id}>
+                      {sub.name} {sub.city ? `(${sub.city})` : ''} {sub.contactPerson ? `- ${sub.contactPerson}` : ''}
+                    </option>
+                  ))}
+                </select>
+              ) : (
+                <div className="p-3 bg-blue-50/70 border border-blue-200 rounded-xl space-y-2">
+                  <div className="flex items-center justify-between">
+                    <span className="text-xs font-bold text-blue-900">Add New Sub-Shop Quickly</span>
+                    <button
+                      type="button"
+                      onClick={() => setIsAddingNewSubInline(false)}
+                      className="text-[11px] text-slate-500 hover:text-slate-700 font-semibold cursor-pointer"
+                    >
+                      Cancel
+                    </button>
+                  </div>
+                  <div className="grid grid-cols-2 gap-2">
+                    <Input
+                      label="Shop / Branch Name *"
+                      placeholder="e.g. KPK BOOK STORE"
+                      value={inlineSubName}
+                      onChange={(e) => setInlineSubName(e.target.value)}
+                      required
+                    />
+                    <Input
+                      label="City / Area"
+                      placeholder="e.g. Peshawar"
+                      value={inlineSubCity}
+                      onChange={(e) => setInlineSubCity(e.target.value)}
+                    />
+                    <Input
+                      label="Contact Person"
+                      placeholder="e.g. Muhammad Asif"
+                      value={inlineSubContact}
+                      onChange={(e) => setInlineSubContact(e.target.value)}
+                    />
+                    <Input
+                      label="Phone Number"
+                      placeholder="e.g. 0300-1234567"
+                      value={inlineSubPhone}
+                      onChange={(e) => setInlineSubPhone(e.target.value)}
+                    />
+                  </div>
+                  <div className="flex justify-end">
+                    <Button
+                      type="button"
+                      variant="gold"
+                      size="sm"
+                      onClick={handleAddInlineSubAccount}
+                      isLoading={isSavingInlineSub}
+                    >
+                      Add & Assign
+                    </Button>
+                  </div>
+                </div>
+              )}
+            </div>
+
+            {/* Due Date Field */}
+            <div>
+              <label className="text-xs font-bold text-slate-700 flex items-center gap-1.5 mb-1">
+                <Calendar className="w-3.5 h-3.5 text-slate-500" />
+                <span>Payment Due Date (Optional)</span>
+              </label>
+              <Input
+                type="date"
+                value={editDueDate}
+                onChange={(e) => setEditDueDate(e.target.value)}
+              />
+            </div>
+
+            {/* Invoice Notes / Remarks */}
+            <div>
+              <label className="text-xs font-bold text-slate-700 flex items-center gap-1.5 mb-1">
+                <FileText className="w-3.5 h-3.5 text-slate-500" />
+                <span>Invoice Notes / Remarks</span>
+              </label>
+              <textarea
+                rows={2}
+                value={editNotes}
+                onChange={(e) => setEditNotes(e.target.value)}
+                placeholder="e.g. Order delivered to KPK branch..."
+                className="w-full text-xs bg-white border border-slate-300 rounded-lg p-2 text-slate-800 focus:outline-none focus:border-[#071F49]"
+              />
+            </div>
+          </div>
         </Modal>
       )}
     </Modal>

@@ -8,6 +8,8 @@ import {
   limit,
   startAfter,
   runTransaction,
+  updateDoc,
+  deleteField,
   type QueryDocumentSnapshot,
   type DocumentData,
 } from 'firebase/firestore';
@@ -1233,5 +1235,113 @@ export const getSalesPaginated = async (
   } catch (err) {
     console.error('Error fetching paginated sales:', err);
     return { sales: [], lastDoc: null, hasMore: false };
+  }
+};
+
+export interface UpdateSaleSubAccountParams {
+  saleId: string;
+  invoiceNo: string;
+  subAccountId?: string;
+  subAccountName?: string;
+  notes?: string;
+  dueDate?: string;
+  updatedByUserId?: string;
+  updatedByEmail?: string;
+}
+
+/**
+ * Updates an existing sale invoice's sub-shop assignment, due date, and remarks.
+ * Also synchronizes the corresponding customer ledger entry for complete auditing.
+ */
+export const updateSaleSubAccount = async (params: UpdateSaleSubAccountParams): Promise<void> => {
+  if (!db) throw new Error('Firestore is not initialized');
+
+  const { saleId, invoiceNo, subAccountId, subAccountName, notes, dueDate } = params;
+  const now = new Date().toISOString();
+
+  // 1. Update Sale Document
+  const cleanId = (saleId || invoiceNo).trim();
+  const saleRef = doc(db, 'sales', cleanId);
+  const saleUpdate: Record<string, any> = {
+    updatedAt: now,
+  };
+
+  if (subAccountId && subAccountName) {
+    saleUpdate.subAccountId = subAccountId;
+    saleUpdate.subAccountName = subAccountName.trim();
+  } else {
+    saleUpdate.subAccountId = deleteField();
+    saleUpdate.subAccountName = deleteField();
+  }
+
+  if (notes !== undefined) {
+    saleUpdate.notes = notes.trim() || deleteField();
+  }
+
+  if (dueDate !== undefined) {
+    saleUpdate.dueDate = dueDate || deleteField();
+  }
+
+  await updateDoc(saleRef, saleUpdate);
+
+  // 2. Synchronize Customer Ledger Entry
+  const ledgerId = `LEDGER_${invoiceNo}`;
+  const ledgerRef = doc(db, 'customerLedger', ledgerId);
+  try {
+    const ledgerSnap = await getDoc(ledgerRef);
+    if (ledgerSnap.exists()) {
+      const curLedger = ledgerSnap.data() as CustomerLedgerDocument;
+      const ledgerUpdate: Record<string, any> = {
+        updatedAt: now,
+      };
+      if (subAccountId && subAccountName) {
+        ledgerUpdate.subAccountId = subAccountId;
+        ledgerUpdate.subAccountName = subAccountName.trim();
+        if (curLedger.description) {
+          const cleanDesc = curLedger.description.replace(/\s+for\s+[^(]+(\(|$)/, '$1');
+          const matchBill = cleanDesc.match(/(\(Bill:.*\))/);
+          ledgerUpdate.description = matchBill
+            ? `Sale Invoice #${invoiceNo} for ${subAccountName.trim()} ${matchBill[1]}`
+            : `Sale Invoice #${invoiceNo} for ${subAccountName.trim()}`;
+        }
+      } else {
+        ledgerUpdate.subAccountId = deleteField();
+        ledgerUpdate.subAccountName = deleteField();
+        if (curLedger.description) {
+          const cleanDesc = curLedger.description.replace(/\s+for\s+[^(]+(\(|$)/, '$1');
+          ledgerUpdate.description = cleanDesc;
+        }
+      }
+      await updateDoc(ledgerRef, ledgerUpdate);
+    } else {
+      // Fallback: search by referenceInvoiceNo if custom ledger ID was used
+      const ledgerCol = collection(db, 'customerLedger');
+      const qLedger = query(ledgerCol, where('referenceInvoiceNo', '==', invoiceNo));
+      const ledgerDocs = await getDocs(qLedger);
+      for (const docSnap of ledgerDocs.docs) {
+        const curLedger = docSnap.data() as CustomerLedgerDocument;
+        const ledgerUpdate: Record<string, any> = { updatedAt: now };
+        if (subAccountId && subAccountName) {
+          ledgerUpdate.subAccountId = subAccountId;
+          ledgerUpdate.subAccountName = subAccountName.trim();
+          if (curLedger.description) {
+            const cleanDesc = curLedger.description.replace(/\s+for\s+[^(]+(\(|$)/, '$1');
+            const matchBill = cleanDesc.match(/(\(Bill:.*\))/);
+            ledgerUpdate.description = matchBill
+              ? `Sale Invoice #${invoiceNo} for ${subAccountName.trim()} ${matchBill[1]}`
+              : `Sale Invoice #${invoiceNo} for ${subAccountName.trim()}`;
+          }
+        } else {
+          ledgerUpdate.subAccountId = deleteField();
+          ledgerUpdate.subAccountName = deleteField();
+          if (curLedger.description) {
+            ledgerUpdate.description = curLedger.description.replace(/\s+for\s+[^(]+(\(|$)/, '$1');
+          }
+        }
+        await updateDoc(docSnap.ref, ledgerUpdate);
+      }
+    }
+  } catch (ledgerErr) {
+    console.warn('Could not update customer ledger for sale subAccount change:', ledgerErr);
   }
 };

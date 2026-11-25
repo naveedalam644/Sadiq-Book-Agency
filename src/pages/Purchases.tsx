@@ -6,6 +6,7 @@ import {
   Edit2,
   Trash2,
   AlertTriangle,
+  Sparkles,
 } from 'lucide-react';
 import { useAuth } from '../hooks/useAuth';
 import { useToast } from '../hooks/useToast';
@@ -16,6 +17,7 @@ import { Table, type Column } from '../components/common/Table';
 import { SearchInput } from '../components/common/SearchInput';
 import { PurchaseFormModal } from '../components/purchases/PurchaseFormModal';
 import { PurchaseDetailModal } from '../components/purchases/PurchaseDetailModal';
+import { AiInvoiceScanModal, type AppliedAiPurchaseData } from '../components/purchases/AiInvoiceScanModal';
 import type { PurchaseDocument, SupplierDocument, ProductDocument } from '../types/database';
 import {
   getPurchasesPaginated,
@@ -50,11 +52,20 @@ export const Purchases: React.FC = () => {
 
   // Modals
   const [isFormModalOpen, setIsFormModalOpen] = useState(false);
+  const [isAiScanModalOpen, setIsAiScanModalOpen] = useState(false);
+  const [preloadedAiPurchase, setPreloadedAiPurchase] = useState<AppliedAiPurchaseData | null>(null);
   const [viewingPurchase, setViewingPurchase] = useState<PurchaseDocument | null>(null);
   const [editingPurchase, setEditingPurchase] = useState<PurchaseDocument | null>(null);
   const [deletingPurchase, setDeletingPurchase] = useState<PurchaseDocument | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [isDeleting, setIsDeleting] = useState(false);
+
+  const handleApplyAiDataFromPage = (data: AppliedAiPurchaseData) => {
+    setIsAiScanModalOpen(false);
+    setPreloadedAiPurchase(data);
+    setEditingPurchase(null);
+    setIsFormModalOpen(true);
+  };
 
   const filtersRef = useRef(filters);
   useEffect(() => {
@@ -310,18 +321,34 @@ export const Purchases: React.FC = () => {
           </p>
         </div>
 
-        <Button
-          variant="gold"
-          size="sm"
-          onClick={() => {
-            setEditingPurchase(null);
-            loadPrerequisites();
-            setIsFormModalOpen(true);
-          }}
-          leftIcon={<Plus className="w-4 h-4 text-[#071F49]" />}
-        >
-          New Purchase Invoice
-        </Button>
+        <div className="flex items-center gap-2">
+          <Button
+            variant="outline"
+            size="sm"
+            onClick={() => {
+              loadPrerequisites();
+              setIsAiScanModalOpen(true);
+            }}
+            className="border-[#F5B51B] text-[#071F49] hover:bg-amber-50 font-bold"
+            leftIcon={<Sparkles className="w-4 h-4 text-[#F5B51B]" />}
+          >
+            AI Bill Scanner
+          </Button>
+
+          <Button
+            variant="gold"
+            size="sm"
+            onClick={() => {
+              setEditingPurchase(null);
+              setPreloadedAiPurchase(null);
+              loadPrerequisites();
+              setIsFormModalOpen(true);
+            }}
+            leftIcon={<Plus className="w-4 h-4 text-[#071F49]" />}
+          >
+            New Purchase Invoice
+          </Button>
+        </div>
       </div>
 
       {/* Filters */}
@@ -397,12 +424,18 @@ export const Purchases: React.FC = () => {
         onClose={() => {
           setIsFormModalOpen(false);
           setEditingPurchase(null);
+          setPreloadedAiPurchase(null);
         }}
         onSubmit={handleSubmit}
         suppliers={suppliers}
         products={products}
         isLoading={isSubmitting}
         initialData={editingPurchase}
+        preloadedAiData={preloadedAiPurchase}
+        onPurchaseSuccess={() => {
+          loadPurchases(null);
+          loadPrerequisites();
+        }}
       />
 
       {/* Detail Modal */}
@@ -485,6 +518,22 @@ export const Purchases: React.FC = () => {
             </div>
           </div>
         </Modal>
+      )}
+
+      {/* AI Invoice Scan Modal */}
+      {isAiScanModalOpen && (
+        <AiInvoiceScanModal
+          isOpen={isAiScanModalOpen}
+          onClose={() => setIsAiScanModalOpen(false)}
+          suppliers={suppliers}
+          products={products}
+          onApplyToPurchase={handleApplyAiDataFromPage}
+          onPurchaseSaved={async () => {
+            setIsAiScanModalOpen(false);
+            await loadPurchases(null);
+            await loadPrerequisites();
+          }}
+        />
       )}
     </div>
   );

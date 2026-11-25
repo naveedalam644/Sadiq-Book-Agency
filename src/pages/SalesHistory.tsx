@@ -35,7 +35,7 @@ import type {
 import { A4InvoiceModal } from '../components/pos/A4InvoiceModal';
 import { WhatsAppMessageModal } from '../components/common/WhatsAppMessageModal';
 import { buildInvoiceWhatsAppMessage, buildSalesReturnWhatsAppMessage } from '../utils/whatsappTemplates';
-import { formatInvoiceDisplay } from '../utils/formatters';
+import { formatInvoiceDisplay, formatDateTime12 } from '../utils/formatters';
 import { useAuth } from '../hooks/useAuth';
 
 export const SalesHistory: React.FC = () => {
@@ -459,11 +459,8 @@ export const SalesHistory: React.FC = () => {
                           )}
                         </div>
                       </td>
-                      <td className="py-3 px-4 text-slate-600">
-                        {new Date(sale.saleDate || sale.createdAt).toLocaleString('en-PK', {
-                          dateStyle: 'short',
-                          timeStyle: 'short',
-                        })}
+                      <td className="py-3 px-4 text-slate-600 font-medium">
+                        {formatDateTime12(sale.createdAt || sale.sessionCreatedAt || sale.saleDate)}
                       </td>
                       <td className="py-3 px-4 font-semibold text-slate-900">
                         {sale.customerName}
@@ -642,7 +639,7 @@ export const SalesHistory: React.FC = () => {
                 <div>
                   <span className="text-slate-500">Date & Time:</span>
                   <div className="font-semibold text-slate-800">
-                    {new Date(selectedSale.saleDate).toLocaleString()}
+                    {formatDateTime12(selectedSale.createdAt || selectedSale.sessionCreatedAt || selectedSale.saleDate)}
                   </div>
                 </div>
                 <div>
