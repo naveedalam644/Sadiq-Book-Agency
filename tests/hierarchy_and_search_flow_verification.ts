@@ -149,6 +149,58 @@ assert.strictEqual(
   false,
   'Oxford book must NOT match Moon Light publisher filter'
 );
+
+// Test 4b: Al-Gaba cross-matching (sup_algaba, pub_algaba, pub_al_gaba, Al-Gaba Educational Books)
+const algabaActiveMath1: ProductDocument = {
+  id: 'prod_algaba_math1',
+  sku: 'BK-GAB-9216',
+  barcode: '978-969-509-921-6',
+  title: 'NEW ACTIVE MATHEMATICS - 1 (APPROVED)',
+  classification: 'book',
+  categoryId: 'cat_primary',
+  categoryName: 'Primary',
+  publisherId: 'sup_algaba', // Supplier key stored as publisherId
+  publisherName: 'Al-Gaba Educational Books',
+  authorOrPublisher: 'Al-Gaba',
+  edition: 'Class 1',
+  targetClass: 'Class 1',
+  costPrice: 273,
+  retailPrice: 390,
+  currentStock: 50,
+  lowStockThreshold: 10,
+  unit: 'piece',
+  isActive: true,
+  createdAt: '2026-11-20T10:00:00.000Z',
+  updatedAt: '2026-11-20T10:00:00.000Z',
+};
+
+assert.ok(
+  matchesPublisherHierarchy(algabaActiveMath1, 'pub_algaba'),
+  'Must match "pub_algaba" even when product has "sup_algaba" without 3rd param'
+);
+assert.ok(
+  matchesPublisherHierarchy(algabaActiveMath1, 'pub_al_gaba'),
+  'Must match "pub_al_gaba" with hyphen/underscore variations'
+);
+assert.ok(
+  matchesPublisherHierarchy(algabaActiveMath1, 'Al-Gaba Educational Books'),
+  'Must match full publisher name as filter'
+);
+assert.ok(
+  matchesPublisherHierarchy(algabaActiveMath1, 'Al-Gaba'),
+  'Must match short publisher name'
+);
+assert.strictEqual(
+  matchesPublisherHierarchy(algabaActiveMath1, 'pub_oxford'),
+  false,
+  'Al-Gaba book must NOT match Oxford publisher filter'
+);
+assert.strictEqual(
+  matchesPublisherHierarchy(algabaActiveMath1, 'pub_moonlight'),
+  false,
+  'Al-Gaba book must NOT match Moon Light publisher filter'
+);
+console.log('✓ Test 4b Passed: Al-Gaba cross-variant publisher matching verified.');
 console.log('✓ Test 4 Passed: Publisher matching verified.');
 
 // Test 5: Series matching

@@ -4,6 +4,8 @@ import type {
   PublisherDocument,
   SeriesDocument,
 } from '../types/database';
+import { collection, getDocs, query, where, limit } from 'firebase/firestore';
+import { db } from '../config/firebase';
 import { createProduct, generateSuggestedSku, checkSkuUnique } from './productService';
 import { createSeries, getSeriesByPublisher } from './seriesService';
 
@@ -157,12 +159,112 @@ export const processInvoiceFileToBase64 = async (
 /**
  * Normalizes text for fuzzy catalog matching.
  */
-const normalizeText = (text?: string): string => {
+/**
+ * Fetches all active catalog products (up to 2000) from Firestore
+ * so the AI Bill Scanner can accurately match incoming items to existing stock.
+ */
+export const fetchActiveCatalogProducts = async (): Promise<ProductDocument[]> => {
+  if (!db) return [];
+  try {
+    const q = query(
+      collection(db, 'products'),
+      where('isActive', '==', true),
+      limit(2000)
+    );
+    const snap = await getDocs(q);
+    return snap.docs.map((d) => ({
+      ...(d.data() as ProductDocument),
+      id: d.id,
+    }));
+  } catch (err) {
+    console.warn('Failed to fetch full catalog for AI scanner:', err);
+    return [];
+  }
+};
+
+/**
+ * Normalizes text for fuzzy catalog matching.
+ */
+export const normalizeText = (text?: string): string => {
   if (!text) return '';
   return text
     .toLowerCase()
     .replace(/[^a-z0-9]/g, '')
     .trim();
+};
+
+/**
+ * Extracts normalized class identifier (e.g. "Class 2" -> "2", "Playgroup" -> "play").
+ */
+export const normalizeClassValue = (cls?: string): string => {
+  if (!cls) return '';
+  const clean = cls.toLowerCase().trim();
+  if (clean.includes('play') || clean.includes('pg')) return 'play';
+  if (clean.includes('nur')) return 'nursery';
+  if (clean.includes('prep') || clean.includes('kg')) return 'prep';
+  const digitMatch = clean.match(/\d+/);
+  if (digitMatch) return digitMatch[0];
+  return clean.replace(/[^a-z0-9]/g, '');
+};
+
+/**
+ * Normalizes common educational subjects across Pakistani book publishers.
+ */
+export const normalizeSubject = (str?: string): string => {
+  if (!str) return '';
+  const s = str.toLowerCase().replace(/[^a-z0-9]/g, '');
+  if (
+    s.includes('math') ||
+    s.includes('arithmetic') ||
+    s.includes('hisaab') ||
+    s.includes('hisab') ||
+    s.includes('riyazi') ||
+    str.includes('ریاضی')
+  ) {
+    return 'math';
+  }
+  if (s.includes('science') || s.includes('sci') || str.includes('سائنس')) {
+    return 'science';
+  }
+  if (s.includes('english') || s.includes('eng') || str.includes('انگریزی')) {
+    return 'english';
+  }
+  if (s.includes('urdu') || str.includes('اردو')) {
+    return 'urdu';
+  }
+  if (
+    s.includes('islam') ||
+    s.includes('deeniyat') ||
+    str.includes('اسلامیات') ||
+    str.includes('دینیات')
+  ) {
+    return 'islamiat';
+  }
+  if (s.includes('comput') || s.includes('ict') || str.includes('کمپیوٹر')) {
+    return 'computer';
+  }
+  if (s.includes('draw') || s.includes('art') || s.includes('painting')) {
+    return 'drawing';
+  }
+  if (
+    s.includes('generalknow') ||
+    s.includes('gk') ||
+    s.includes('social') ||
+    s.includes('pakstudy') ||
+    str.includes('معلومات')
+  ) {
+    return 'gk';
+  }
+  if (
+    s.includes('quran') ||
+    s.includes('para') ||
+    s.includes('surah') ||
+    s.includes('nazra') ||
+    s.includes('qaida')
+  ) {
+    return 'quran';
+  }
+  return s;
 };
 
 /**
@@ -176,6 +278,135 @@ export const parseNumeric = (val: any, fallback = 0): number => {
   if (!match) return fallback;
   const num = parseFloat(match[0]);
   return isNaN(num) ? fallback : num;
+};
+
+/**
+ * Finds an exact or high-confidence existing product in the catalog
+ * based on Publisher > Series > Book Title > Target Class.
+ */
+export const findMatchingProductInCatalog = (
+  item: {
+    title?: string;
+    codeOrIsbn?: string;
+    series?: string;
+    targetClass?: string;
+    publisherName?: string;
+    matchedPublisherId?: string;
+    matchedSeriesId?: string;
+  },
+  catalogProducts: ProductDocument[],
+  fallbackPublisherId?: string
+): ProductDocument | undefined => {
+  if (!catalogProducts || catalogProducts.length === 0) return undefined;
+
+  const cleanCode = (item.codeOrIsbn || '').trim().toLowerCase();
+  const rawTitle = (item.title || '').trim();
+  const rawSeries = (item.series || '').trim();
+  const rawClass = (item.targetClass || '').trim();
+  const effectivePubId = item.matchedPublisherId || fallbackPublisherId;
+
+  // 1. Direct Code / Barcode / SKU match (Highest priority)
+  if (cleanCode) {
+    const codeMatch = catalogProducts.find((p) => {
+      const b = (p.barcode || '').trim().toLowerCase();
+      const s = (p.sku || '').trim().toLowerCase();
+      return (
+        b === cleanCode ||
+        s === cleanCode ||
+        s.endsWith(`-${cleanCode}`) ||
+        (cleanCode.length >= 3 && (s.includes(cleanCode) || b.includes(cleanCode)))
+      );
+    });
+    if (codeMatch) return codeMatch;
+  }
+
+  // Filter catalog products by publisher if available
+  const pubProducts = effectivePubId
+    ? catalogProducts.filter((p) => p.publisherId === effectivePubId || !p.publisherId)
+    : catalogProducts;
+
+  const normClass = normalizeClassValue(rawClass);
+  const normSubj = normalizeSubject(rawTitle);
+  const normSeries = rawSeries ? normalizeText(rawSeries) : '';
+
+  // 2. Exact Series + Class + Subject Match (e.g. Moon Light -> Kingdom -> Maths -> Class 2)
+  if (normSeries && normClass && normSubj) {
+    const match = pubProducts.find((p) => {
+      const pSer = normalizeText(p.seriesName || '');
+      const pClass = normalizeClassValue(p.targetClass || p.title);
+      const pSubj = normalizeSubject(p.title);
+      const seriesMatches =
+        pSer === normSeries ||
+        pSer.includes(normSeries) ||
+        normSeries.includes(pSer) ||
+        normalizeText(p.title).includes(normSeries);
+      return seriesMatches && pClass === normClass && pSubj === normSubj;
+    });
+    if (match) return match;
+  }
+
+  // 3. Series + Class Match (if subject is part of title)
+  if (normSeries && normClass) {
+    const match = pubProducts.find((p) => {
+      const pSer = normalizeText(p.seriesName || '');
+      const pClass = normalizeClassValue(p.targetClass || p.title);
+      const seriesMatches =
+        pSer === normSeries ||
+        pSer.includes(normSeries) ||
+        normSeries.includes(pSer) ||
+        normalizeText(p.title).includes(normSeries);
+      if (!seriesMatches || pClass !== normClass) return false;
+      if (normSubj) {
+        const pSubj = normalizeSubject(p.title);
+        return pSubj === normSubj;
+      }
+      return true;
+    });
+    if (match) return match;
+  }
+
+  // 4. Series + Subject Match
+  if (normSeries && normSubj) {
+    const match = pubProducts.find((p) => {
+      const pSer = normalizeText(p.seriesName || '');
+      const pSubj = normalizeSubject(p.title);
+      const seriesMatches =
+        pSer === normSeries ||
+        pSer.includes(normSeries) ||
+        normSeries.includes(pSer) ||
+        normalizeText(p.title).includes(normSeries);
+      if (!seriesMatches || pSubj !== normSubj) return false;
+      if (normClass) {
+        const pClass = normalizeClassValue(p.targetClass || p.title);
+        return pClass === normClass;
+      }
+      return true;
+    });
+    if (match) return match;
+  }
+
+  // 5. Title + Class Match
+  if (rawTitle) {
+    const normRaw = normalizeText(rawTitle);
+    const match = pubProducts.find((p) => {
+      const normP = normalizeText(p.title);
+      if (normP === normRaw) return true;
+      if (normClass && normalizeClassValue(p.targetClass || p.title) === normClass) {
+        if (normSubj && normalizeSubject(p.title) === normSubj) return true;
+      }
+      if (normRaw.length >= 3 && (normP.includes(normRaw) || normRaw.includes(normP))) {
+        if (normClass) {
+          const pClass = normalizeClassValue(p.targetClass || p.title);
+          return !pClass || pClass === normClass;
+        }
+        return true;
+      }
+      return false;
+    });
+    if (match) return match;
+  }
+
+  return undefined;
 };
 
 /**
@@ -226,7 +457,10 @@ export const matchExtractedItemsWithCatalog = (
       const normItemPub = normalizeText(itemPublisherName);
       matchedPub = publishers.find((p) => {
         const normP = normalizeText(p.name);
-        return normP === normItemPub || (normP.length >= 4 && (normP.includes(normItemPub) || normItemPub.includes(normP)));
+        return (
+          normP === normItemPub ||
+          (normP.length >= 4 && (normP.includes(normItemPub) || normItemPub.includes(normP)))
+        );
       });
     }
 
@@ -242,44 +476,40 @@ export const matchExtractedItemsWithCatalog = (
       matchedSeries = seriesList.find((s) => {
         if (s.publisherId !== effectivePubId) return false;
         const normS = normalizeText(s.name);
-        return normS === normSer || (normS.length >= 4 && (normS.includes(normSer) || normSer.includes(normS)));
+        return (
+          normS === normSer ||
+          (normS.length >= 3 && (normS.includes(normSer) || normSer.includes(normS)))
+        );
       });
       if (matchedSeries) {
         effectiveSeriesName = matchedSeries.name;
       }
     }
 
-    // 3. Match Product in Catalog
-    let matchedProd: ProductDocument | undefined;
+    // 3. Match Product in Catalog using Multi-Tier Intelligent Matcher
+    const matchedProd = findMatchingProductInCatalog(
+      {
+        title: rawTitle,
+        codeOrIsbn: cleanCode,
+        series: effectiveSeriesName,
+        targetClass: item.targetClass ? item.targetClass.trim() : undefined,
+        publisherName: effectivePubName,
+        matchedPublisherId: effectivePubId,
+        matchedSeriesId: matchedSeries?.id,
+      },
+      catalogProducts,
+      effectivePubId
+    );
 
-    // Direct Barcode / SKU match
-    if (cleanCode) {
-      matchedProd = catalogProducts.find(
-        (p) =>
-          (p.barcode && p.barcode.toLowerCase() === cleanCode.toLowerCase()) ||
-          (p.sku && p.sku.toLowerCase() === cleanCode.toLowerCase())
-      );
-    }
+    // If product matched, inherit its registered series, publisher, and class
+    let finalTitle = rawTitle;
+    let finalClass = item.targetClass ? item.targetClass.trim() : undefined;
 
-    // Title + Publisher matching
-    if (!matchedProd && rawTitle) {
-      const normRaw = normalizeText(rawTitle);
-      matchedProd = catalogProducts.find((p) => {
-        // If publisher is known, require publisher match if available
-        if (effectivePubId && p.publisherId && p.publisherId !== effectivePubId) {
-          return false;
-        }
-        const normP = normalizeText(p.title);
-        if (normP === normRaw) return true;
-        if (normRaw.length >= 6 && (normP.includes(normRaw) || normRaw.includes(normP))) {
-          return true;
-        }
-        return false;
-      });
-    }
-
-    // If product matched, inherit its registered series & publisher
     if (matchedProd) {
+      finalTitle = matchedProd.title;
+      if (matchedProd.targetClass && !finalClass) {
+        finalClass = matchedProd.targetClass;
+      }
       if (matchedProd.seriesName && !effectiveSeriesName) {
         effectiveSeriesName = matchedProd.seriesName;
       }
@@ -295,8 +525,8 @@ export const matchExtractedItemsWithCatalog = (
       matchedPublisherId: effectivePubId || undefined,
       series: effectiveSeriesName || undefined,
       matchedSeriesId: matchedSeries?.id,
-      title: rawTitle || 'Untitled Book',
-      targetClass: item.targetClass ? item.targetClass.trim() : undefined,
+      title: finalTitle || 'Untitled Book',
+      targetClass: finalClass,
       quantity: qty,
       mrp: mrp,
       discountPercent: disc,
@@ -619,17 +849,19 @@ export const autoRegisterInvoiceProducts = async (
     if (!item.selected || !item.isNewProduct || item.matchedProductId) continue;
 
     try {
-      const targetPubId = item.matchedPublisherId || publisherId;
-      const targetPubName = item.publisherName || publisherName;
+      const targetPubId = publisherId || item.matchedPublisherId;
+      const targetPubName = publisherName || item.publisherName;
 
-      // 1. Ensure Series exists in database
+      // 1. Ensure Series exists in database under target publisher
       let finalSeriesId = item.matchedSeriesId;
       const cleanSeriesName = (item.series || '').trim();
 
       if (cleanSeriesName && targetPubId) {
         const norm = cleanSeriesName.toLowerCase().replace(/\s+/g, ' ').trim();
         const found = cachedSeries.find(
-          (s) => s.name.toLowerCase().replace(/\s+/g, ' ').trim() === norm
+          (s) =>
+            s.publisherId === targetPubId &&
+            s.name.toLowerCase().replace(/\s+/g, ' ').trim() === norm
         );
 
         if (found) {

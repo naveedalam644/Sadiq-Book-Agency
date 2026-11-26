@@ -686,8 +686,8 @@ export const POS: React.FC = () => {
         const res = await searchProductsByName(searchTerm.trim(), nextCursor);
         let filtered = res.products;
         if (currentCat === 'book') {
-          if (hasPub) filtered = filtered.filter((p) => p.publisherId === pubId);
-          if (hasSer) filtered = filtered.filter((p) => p.seriesId === serId);
+          if (hasPub) filtered = filtered.filter((p) => matchesPublisherHierarchy(p, pubId));
+          if (hasSer) filtered = filtered.filter((p) => matchesSeriesHierarchy(p, serId));
           if (hasClass) {
             const cls = targetCls.toLowerCase().trim();
             filtered = filtered.filter((p) =>

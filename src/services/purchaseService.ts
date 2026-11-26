@@ -5,6 +5,7 @@ import {
   getDocs,
   query,
   where,
+  orderBy,
   limit,
   startAfter,
   runTransaction,
@@ -792,10 +793,22 @@ export const getPurchasesPaginated = async (
       qConstraints.push(startAfter(cursorDoc));
     }
 
-    qConstraints.push(limit(pageSize + 1));
-
-    const q = query(purchasesRef, ...qConstraints);
-    const snap = await getDocs(q);
+    let snap;
+    try {
+      // Primary: Order by creation timestamp descending (latest recorded purchases strictly on top)
+      const q = query(purchasesRef, ...qConstraints, orderBy('createdAt', 'desc'), limit(pageSize + 1));
+      snap = await getDocs(q);
+    } catch {
+      try {
+        // Fallback 1: Order by purchaseDate descending
+        const q = query(purchasesRef, ...qConstraints, orderBy('purchaseDate', 'desc'), limit(pageSize + 1));
+        snap = await getDocs(q);
+      } catch {
+        // Fallback 2: Broader limit without orderBy if composite indexes are absent, so recent docs aren't dropped
+        const q = query(purchasesRef, ...qConstraints, limit(150));
+        snap = await getDocs(q);
+      }
+    }
 
     let docs = snap.docs;
     const hasMore = docs.length > pageSize;
@@ -808,10 +821,12 @@ export const getPurchasesPaginated = async (
       id: d.id,
     }));
 
-    // In-memory sort by purchase date desc
-    purchases.sort(
-      (a, b) => new Date(b.purchaseDate).getTime() - new Date(a.purchaseDate).getTime()
-    );
+    // In-memory sort: prefer createdAt descending (newest entries first), fallback to purchaseDate
+    purchases.sort((a, b) => {
+      const timeA = new Date(a.createdAt || a.purchaseDate).getTime();
+      const timeB = new Date(b.createdAt || b.purchaseDate).getTime();
+      return timeB - timeA;
+    });
 
     if (filters.searchTerm && filters.searchTerm.trim()) {
       const term = filters.searchTerm.trim().toLowerCase();
@@ -836,23 +851,31 @@ export const getPurchasesPaginated = async (
   }
 };
 
-export const getRecentPurchases = async (limitCount = 5): Promise<PurchaseDocument[]> => {
+export const getRecentPurchases = async (limitCount = 10): Promise<PurchaseDocument[]> => {
   if (!db) return [];
 
   try {
-    const q = query(collection(db, 'purchases'), limit(limitCount));
-    const snap = await getDocs(q);
+    let snap;
+    try {
+      const q = query(collection(db, 'purchases'), orderBy('createdAt', 'desc'), limit(limitCount));
+      snap = await getDocs(q);
+    } catch {
+      const q = query(collection(db, 'purchases'), limit(50));
+      snap = await getDocs(q);
+    }
 
     const list: PurchaseDocument[] = snap.docs.map((d) => ({
       ...(d.data() as PurchaseDocument),
       id: d.id,
     }));
 
-    list.sort(
-      (a, b) => new Date(b.purchaseDate).getTime() - new Date(a.purchaseDate).getTime()
-    );
+    list.sort((a, b) => {
+      const timeA = new Date(a.createdAt || a.purchaseDate).getTime();
+      const timeB = new Date(b.createdAt || b.purchaseDate).getTime();
+      return timeB - timeA;
+    });
 
-    return list;
+    return list.slice(0, limitCount);
   } catch (err) {
     console.error('Error fetching recent purchases:', err);
     return [];

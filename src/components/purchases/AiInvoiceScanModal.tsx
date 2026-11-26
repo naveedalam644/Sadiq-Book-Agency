@@ -15,6 +15,7 @@ import {
   FileText,
   CreditCard,
   DollarSign,
+  Search,
 } from 'lucide-react';
 import { Modal } from '../common/Modal';
 import { Button } from '../common/Button';
@@ -35,10 +36,13 @@ import {
   processInvoiceFileToBase64,
   scanPurchaseInvoiceWithGemini,
   autoRegisterInvoiceProducts,
+  fetchActiveCatalogProducts,
+  findMatchingProductInCatalog,
 } from '../../services/aiInvoiceService';
 import { getActivePublishers } from '../../services/publisherService';
 import { getAllSeries } from '../../services/seriesService';
 import { STANDARD_CLASSES } from '../../services/syllabusService';
+import { getActiveSuppliersForDropdown } from '../../services/supplierService';
 import {
   createPurchaseTransaction,
   checkPurchaseInvoiceUnique,
@@ -138,7 +142,12 @@ export const AiInvoiceScanModal: React.FC<AiInvoiceScanModalProps> = ({
   const [notes, setNotes] = useState<string>('');
   const [isApplying, setIsApplying] = useState(false);
 
-  // Load API Key, Publishers & Series on Mount / Open
+  // Full Store Catalog Products (fetched dynamically up to 2000 active items)
+  const [catalogProducts, setCatalogProducts] = useState<ProductDocument[]>(products);
+  const [linkingItemId, setLinkingItemId] = useState<string | null>(null);
+  const [productSearchTerm, setProductSearchTerm] = useState('');
+
+  // Load API Key, Publishers, Series, Suppliers & Full Catalog on Mount / Open
   useEffect(() => {
     if (isOpen) {
       const existing = getGeminiApiKey();
@@ -146,6 +155,28 @@ export const AiInvoiceScanModal: React.FC<AiInvoiceScanModalProps> = ({
       setTempApiKey(existing);
       if (!existing) {
         setShowApiKeySettings(true);
+      }
+
+      // Pre-fetch active catalog products from Firestore for accurate matching
+      fetchActiveCatalogProducts()
+        .then((prods) => {
+          if (prods.length > 0) {
+            setCatalogProducts(prods);
+          }
+        })
+        .catch(console.warn);
+
+      // Pre-fetch suppliers if not provided
+      if (suppliers.length === 0) {
+        getActiveSuppliersForDropdown()
+          .then((sups) => {
+            if (sups.length > 0 && !selectedSupplierId) {
+              setSelectedSupplierId(sups[0].id);
+            }
+          })
+          .catch(console.warn);
+      } else if (!selectedSupplierId && suppliers.length > 0) {
+        setSelectedSupplierId(suppliers[0].id);
       }
 
       // Load store publishers & series to feed into AI & review dropdowns
@@ -235,10 +266,13 @@ export const AiInvoiceScanModal: React.FC<AiInvoiceScanModalProps> = ({
       }
 
       setProgressStatus('AI analyzing bill structure, publishers & series...');
+      const activeProductsToUse =
+        catalogProducts.length > 0 ? catalogProducts : products;
+
       const result = await scanPurchaseInvoiceWithGemini({
         files: processedFiles,
         apiKey,
-        catalogProducts: products,
+        catalogProducts: activeProductsToUse,
         publishers: publishersList,
         seriesList: allSeriesList,
         suppliers,
@@ -275,20 +309,32 @@ export const AiInvoiceScanModal: React.FC<AiInvoiceScanModalProps> = ({
     }
   };
 
-  // Publisher switch in review step: cascade available series
+  // Publisher switch in review step: cascade available series and re-evaluate matching
   const handlePublisherChange = (pubId: string) => {
     setSelectedPublisherId(pubId);
     const pub = publishersList.find((p) => p.id === pubId);
-    if (pub) {
-      // Update items publisher reference
-      setItems((prev) =>
-        prev.map((it) => ({
+    const activeProductsToUse = catalogProducts.length > 0 ? catalogProducts : products;
+
+    setItems((prev) =>
+      prev.map((it) => {
+        const updated = {
           ...it,
           matchedPublisherId: pubId,
-          publisherName: pub.name,
-        }))
-      );
-    }
+          publisherName: pub?.name || it.publisherName,
+        };
+        // Re-evaluate matching product in catalog under newly selected publisher
+        const match = findMatchingProductInCatalog(updated, activeProductsToUse, pubId);
+        if (match) {
+          updated.matchedProductId = match.id;
+          updated.matchedProductName = match.title;
+          updated.isNewProduct = false;
+          if (match.seriesName) updated.series = match.seriesName;
+          if (match.seriesId) updated.matchedSeriesId = match.seriesId;
+          if (match.targetClass) updated.targetClass = match.targetClass;
+        }
+        return updated;
+      })
+    );
   };
 
   // Available series under currently selected publisher
@@ -319,6 +365,8 @@ export const AiInvoiceScanModal: React.FC<AiInvoiceScanModalProps> = ({
       | 'discountPercent',
     value: any
   ) => {
+    const activeProductsToUse = catalogProducts.length > 0 ? catalogProducts : products;
+
     setItems((prev) =>
       prev.map((it) => {
         if (it.id !== id) return it;
@@ -332,6 +380,21 @@ export const AiInvoiceScanModal: React.FC<AiInvoiceScanModalProps> = ({
               s.name.toLowerCase().trim() === String(value).toLowerCase().trim()
           );
           updated.matchedSeriesId = match ? match.id : undefined;
+        }
+
+        // Re-check catalog match if title, series, targetClass, or codeOrIsbn changed
+        if (
+          field === 'title' ||
+          field === 'series' ||
+          field === 'targetClass' ||
+          field === 'codeOrIsbn'
+        ) {
+          const found = findMatchingProductInCatalog(updated, activeProductsToUse, selectedPublisherId);
+          if (found) {
+            updated.matchedProductId = found.id;
+            updated.matchedProductName = found.title;
+            updated.isNewProduct = false;
+          }
         }
 
         // Recalculate Net Cost & Total if pricing fields change
@@ -348,6 +411,59 @@ export const AiInvoiceScanModal: React.FC<AiInvoiceScanModalProps> = ({
         return updated;
       })
     );
+  };
+
+  const handleLinkProductToItem = (itemId: string, selectedProd: ProductDocument) => {
+    setItems((prev) =>
+      prev.map((it) => {
+        if (it.id !== itemId) return it;
+        const qty = Number(it.quantity) || 1;
+        const mrp = Number(selectedProd.retailPrice || selectedProd.mrp || it.mrp) || 0;
+        const disc =
+          selectedProd.publisherDiscountPercent !== undefined
+            ? Number(selectedProd.publisherDiscountPercent)
+            : Number(it.discountPercent) || 0;
+        const unitCost = Math.round(mrp * (1 - disc / 100) * 100) / 100;
+        const totalCost = Math.round(qty * unitCost * 100) / 100;
+
+        return {
+          ...it,
+          title: selectedProd.title,
+          matchedProductId: selectedProd.id,
+          matchedProductName: selectedProd.title,
+          isNewProduct: false,
+          series: selectedProd.seriesName || it.series,
+          matchedSeriesId: selectedProd.seriesId || it.matchedSeriesId,
+          targetClass: selectedProd.targetClass || it.targetClass,
+          codeOrIsbn: selectedProd.barcode || selectedProd.sku || it.codeOrIsbn,
+          mrp,
+          discountPercent: disc,
+          unitCost,
+          totalCost,
+        };
+      })
+    );
+    setLinkingItemId(null);
+    setProductSearchTerm('');
+    toastSuccess(
+      `Row linked to "${selectedProd.title}" (Current stock: ${selectedProd.currentStock || 0})`
+    );
+  };
+
+  const handleUnlinkProductFromItem = (itemId: string) => {
+    setItems((prev) =>
+      prev.map((it) => {
+        if (it.id !== itemId) return it;
+        return {
+          ...it,
+          matchedProductId: undefined,
+          matchedProductName: undefined,
+          isNewProduct: true,
+        };
+      })
+    );
+    setLinkingItemId(null);
+    toastSuccess('Row unlinked from catalog. Will be registered as a new book on save.');
   };
 
   const handleDeleteItem = (id: string) => {
@@ -458,13 +574,23 @@ export const AiInvoiceScanModal: React.FC<AiInvoiceScanModalProps> = ({
       return;
     }
 
-    if (!selectedSupplierId) {
-      toastError('Please select a Supplier (کھاتہ) for account tracking.');
-      return;
+    let effectiveSupplierId = selectedSupplierId;
+    if (!effectiveSupplierId) {
+      if (suppliers.length > 0) {
+        effectiveSupplierId = suppliers[0].id;
+        setSelectedSupplierId(suppliers[0].id);
+      } else {
+        toastError('Please select a Supplier (کھاتہ) for account tracking.');
+        return;
+      }
     }
 
     const selectedPub = publishersList.find((p) => p.id === selectedPublisherId);
-    const selectedSup = suppliers.find((s) => s.id === selectedSupplierId);
+    let selectedSup = suppliers.find((s) => s.id === effectiveSupplierId);
+    if (!selectedSup && suppliers.length > 0) {
+      selectedSup = suppliers[0];
+      effectiveSupplierId = suppliers[0].id;
+    }
     if (!selectedSup) {
       toastError('Selected supplier record not found.');
       return;
@@ -473,7 +599,7 @@ export const AiInvoiceScanModal: React.FC<AiInvoiceScanModalProps> = ({
     setIsApplying(true);
     try {
       // 1. Check duplicate invoice for this supplier
-      const isUnique = await checkPurchaseInvoiceUnique(selectedSupplierId, invoiceNo.trim());
+      const isUnique = await checkPurchaseInvoiceUnique(effectiveSupplierId, invoiceNo.trim());
       if (!isUnique) {
         toastError(`Purchase invoice "${invoiceNo.trim()}" has already been recorded for this supplier.`);
         setIsApplying(false);
@@ -487,7 +613,7 @@ export const AiInvoiceScanModal: React.FC<AiInvoiceScanModalProps> = ({
           selectedItems,
           selectedPublisherId,
           selectedPub?.name,
-          selectedSupplierId,
+          effectiveSupplierId,
           selectedSup?.companyName,
           currentUser?.uid || 'admin',
           currentUser?.email || 'admin@sadiqbookagency.com'
@@ -506,7 +632,7 @@ export const AiInvoiceScanModal: React.FC<AiInvoiceScanModalProps> = ({
       // 3. Prepare payload for createPurchaseTransaction
       const purchaseInput: CreatePurchaseInput = {
         purchaseInvoiceNo: invoiceNo.trim(),
-        supplierId: selectedSupplierId,
+        supplierId: effectiveSupplierId,
         supplierName: selectedSup.companyName,
         items: selectedItems.map((i) => ({
           productId: i.matchedProductId!,
@@ -533,8 +659,9 @@ export const AiInvoiceScanModal: React.FC<AiInvoiceScanModalProps> = ({
         currentUser?.email || 'admin@sadiqbookagency.com'
       );
 
+      const totalUnits = selectedItems.reduce((sum, it) => sum + (Number(it.quantity) || 0), 0);
       toastSuccess(
-        `Purchase Invoice #${invoiceNo.trim()} recorded successfully! Stock and accounts updated.`
+        `Purchase Invoice #${invoiceNo.trim()} recorded successfully! ${totalUnits} units added to stock and inventory valuation updated.`
       );
 
       if (onPurchaseSaved) {
@@ -1023,15 +1150,53 @@ export const AiInvoiceScanModal: React.FC<AiInvoiceScanModalProps> = ({
                           }
                           className="w-full text-xs font-semibold text-slate-800 bg-transparent border-b border-transparent hover:border-slate-300 focus:border-[#071F49] focus:outline-none"
                         />
-                        <div className="flex items-center gap-1 mt-0.5">
-                          {item.isNewProduct ? (
-                            <span className="text-[9px] px-1 py-0.2 bg-purple-50 text-purple-700 rounded font-bold">
-                              + New Book
-                            </span>
+                        <div className="flex items-center gap-1.5 flex-wrap mt-1">
+                          {item.matchedProductId ? (
+                            (() => {
+                              const matched = catalogProducts.find((p) => p.id === item.matchedProductId);
+                              const curStock = Number(matched?.currentStock || 0);
+                              const addQty = Number(item.quantity) || 0;
+                              return (
+                                <>
+                                  <span className="inline-flex items-center gap-1 text-[10px] bg-emerald-50 text-emerald-800 border border-emerald-200 px-1.5 py-0.5 rounded font-medium">
+                                    <CheckCircle2 className="w-3 h-3 text-emerald-600 shrink-0" />
+                                    <span className="truncate max-w-[130px]" title={matched?.title || item.matchedProductName}>
+                                      {matched?.title || item.matchedProductName}
+                                    </span>
+                                    <span className="ml-0.5 font-bold font-mono text-emerald-900 bg-emerald-100/90 px-1 rounded">
+                                      اسٹاک: {curStock} ➔ {curStock + addQty}
+                                    </span>
+                                  </span>
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setLinkingItemId(item.id);
+                                      setProductSearchTerm('');
+                                    }}
+                                    className="text-[10px] text-blue-700 hover:text-blue-900 underline font-semibold cursor-pointer"
+                                  >
+                                    تبدیل کریں
+                                  </button>
+                                </>
+                              );
+                            })()
                           ) : (
-                            <span className="text-[9px] px-1 py-0.2 bg-emerald-50 text-emerald-700 rounded font-bold">
-                              ✓ In Catalog
-                            </span>
+                            <>
+                              <span className="inline-flex items-center gap-1 text-[10px] bg-purple-50 text-purple-800 border border-purple-200 px-1.5 py-0.5 rounded font-medium">
+                                <Plus className="w-3 h-3 text-purple-600 shrink-0" />
+                                <span>نئی کتاب (+ New Book)</span>
+                              </span>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setLinkingItemId(item.id);
+                                  setProductSearchTerm('');
+                                }}
+                                className="text-[10px] text-blue-700 hover:text-blue-900 underline font-semibold cursor-pointer ml-1"
+                              >
+                                موجودہ کتاب سے جوڑیں (Link)
+                              </button>
+                            </>
                           )}
                         </div>
                       </td>
@@ -1185,6 +1350,123 @@ export const AiInvoiceScanModal: React.FC<AiInvoiceScanModalProps> = ({
           </div>
         )}
       </div>
+
+      {/* Product Linking Modal to Link Invoice Row to Existing Catalog Book */}
+      {linkingItemId && (
+        <Modal
+          isOpen={Boolean(linkingItemId)}
+          onClose={() => {
+            setLinkingItemId(null);
+            setProductSearchTerm('');
+          }}
+          title="Link Invoice Item to Existing Catalog Book (موجودہ کتاب سے جوڑیں)"
+          size="lg"
+        >
+          <div className="space-y-3">
+            <div className="p-2.5 bg-blue-50 border border-blue-200 rounded-lg text-xs text-blue-900">
+              <p className="font-semibold">
+                Select the matching book from your inventory to update its stock and purchase history:
+              </p>
+              {(() => {
+                const targetRow = items.find((i) => i.id === linkingItemId);
+                return (
+                  <p className="mt-1 text-slate-600 font-mono">
+                    Scanned Line: <strong>{targetRow?.series ? `${targetRow.series} - ` : ''}{targetRow?.title}</strong> ({targetRow?.targetClass || 'No Class'}) — Qty: {targetRow?.quantity}
+                  </p>
+                );
+              })()}
+            </div>
+
+            {/* Search Input & Action */}
+            <div className="flex items-center gap-2">
+              <div className="relative flex-1">
+                <Search className="w-4 h-4 text-slate-400 absolute left-2.5 top-2.5" />
+                <input
+                  type="text"
+                  autoFocus
+                  value={productSearchTerm}
+                  onChange={(e) => setProductSearchTerm(e.target.value)}
+                  placeholder="Search book title, series, or class (e.g. Maths, Kingdom, Class 2)..."
+                  className="w-full pl-8 pr-3 py-1.5 text-xs border border-slate-300 rounded-lg focus:outline-none focus:border-[#071F49]"
+                />
+              </div>
+              <Button
+                variant="outline"
+                size="sm"
+                type="button"
+                onClick={() => handleUnlinkProductFromItem(linkingItemId)}
+                className="text-purple-700 border-purple-200 hover:bg-purple-50 text-xs shrink-0"
+              >
+                + Keep as New Book
+              </Button>
+            </div>
+
+            {/* Products List */}
+            <div className="border border-slate-200 rounded-xl overflow-hidden max-h-[350px] overflow-y-auto divide-y divide-slate-100">
+              {(() => {
+                const availableForLinking = (catalogProducts.length > 0 ? catalogProducts : products).filter((p) => {
+                  if (selectedPublisherId && p.publisherId && p.publisherId !== selectedPublisherId) {
+                    return false;
+                  }
+                  if (!productSearchTerm.trim()) return true;
+                  const term = productSearchTerm.trim().toLowerCase();
+                  return (
+                    p.title.toLowerCase().includes(term) ||
+                    (p.seriesName && p.seriesName.toLowerCase().includes(term)) ||
+                    (p.targetClass && p.targetClass.toLowerCase().includes(term)) ||
+                    (p.sku && p.sku.toLowerCase().includes(term))
+                  );
+                });
+
+                if (availableForLinking.length === 0) {
+                  return (
+                    <div className="p-8 text-center text-slate-400 text-xs">
+                      No matching books found under this publisher. You can keep it as a New Book or change search term.
+                    </div>
+                  );
+                }
+
+                return availableForLinking.map((prod) => (
+                  <div
+                    key={prod.id}
+                    onClick={() => handleLinkProductToItem(linkingItemId, prod)}
+                    className="p-2.5 hover:bg-amber-50/60 cursor-pointer flex items-center justify-between transition gap-2"
+                  >
+                    <div className="min-w-0 flex-1">
+                      <div className="font-semibold text-xs text-slate-900 flex items-center gap-1.5 flex-wrap">
+                        <span>{prod.title}</span>
+                        {prod.targetClass && (
+                          <span className="text-[10px] bg-slate-100 text-slate-700 px-1.5 py-0.2 rounded font-medium">
+                            {prod.targetClass}
+                          </span>
+                        )}
+                        {prod.seriesName && (
+                          <span className="text-[10px] bg-blue-50 text-blue-800 px-1.5 py-0.2 rounded font-medium">
+                            {prod.seriesName}
+                          </span>
+                        )}
+                      </div>
+                      <div className="text-[11px] text-slate-400 flex items-center gap-3 mt-0.5 font-mono">
+                        <span>SKU: {prod.sku}</span>
+                        <span>Rate: {formatCurrency(prod.retailPrice || prod.mrp || prod.costPrice)}</span>
+                      </div>
+                    </div>
+
+                    <div className="text-right shrink-0">
+                      <span className="text-[11px] font-bold text-emerald-800 bg-emerald-50 border border-emerald-200 px-2 py-0.5 rounded font-mono block">
+                        اسٹاک: {prod.currentStock || 0}
+                      </span>
+                      <span className="text-[10px] text-blue-600 block mt-0.5 font-medium">
+                        Click to Link
+                      </span>
+                    </div>
+                  </div>
+                ));
+              })()}
+            </div>
+          </div>
+        </Modal>
+      )}
     </Modal>
   );
 };
