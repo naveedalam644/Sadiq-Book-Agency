@@ -8,6 +8,7 @@ import { collection, getDocs, query, where, limit } from 'firebase/firestore';
 import { db } from '../config/firebase';
 import { createProduct, generateSuggestedSku, checkSkuUnique } from './productService';
 import { createSeries, getSeriesByPublisher } from './seriesService';
+import { matchesPublisherHierarchy } from '../utils/purchaseFormHelpers';
 
 export interface ExtractedInvoiceItem {
   id: string; // unique client key
@@ -845,12 +846,62 @@ export const autoRegisterInvoiceProducts = async (
     }
   }
 
+  // Pre-load active catalog products to avoid duplicate creation
+  let catalogProducts: ProductDocument[] = [];
+  try {
+    catalogProducts = await fetchActiveCatalogProducts();
+  } catch (catErr) {
+    console.warn('Could not pre-fetch catalog for auto-register deduplication:', catErr);
+  }
+
   for (const item of items) {
     if (!item.selected || !item.isNewProduct || item.matchedProductId) continue;
 
     try {
       const targetPubId = publisherId || item.matchedPublisherId;
       const targetPubName = publisherName || item.publisherName;
+
+      // 0. Deduplication Safety Check: Look for existing product in catalog
+      const existingMatch = findMatchingProductInCatalog(
+        {
+          title: item.title,
+          codeOrIsbn: item.codeOrIsbn,
+          series: item.series,
+          targetClass: item.targetClass,
+          publisherName: targetPubName,
+          matchedPublisherId: targetPubId,
+        },
+        catalogProducts,
+        targetPubId
+      );
+
+      if (existingMatch) {
+        console.log(`[autoRegisterInvoiceProducts] Reusing catalog product "${existingMatch.title}" (${existingMatch.sku}) to prevent duplicate.`);
+        item.matchedProductId = existingMatch.id;
+        item.matchedProductName = existingMatch.title;
+        item.isNewProduct = false;
+        createdMap.set(item.id, existingMatch);
+        continue;
+      }
+
+      // Fuzzy check: Exact alphanumeric title match under publisher
+      const cleanItemTitle = item.title.toLowerCase().replace(/[^a-z0-9]/g, '');
+      if (cleanItemTitle.length >= 4) {
+        const fuzzy = catalogProducts.find((p) => {
+          const cleanPTitle = p.title.toLowerCase().replace(/[^a-z0-9]/g, '');
+          const pubMatches = !targetPubId || matchesPublisherHierarchy(p, targetPubId, targetPubName);
+          return pubMatches && (cleanPTitle === cleanItemTitle || (cleanItemTitle.length >= 8 && cleanPTitle.includes(cleanItemTitle)));
+        });
+
+        if (fuzzy) {
+          console.log(`[autoRegisterInvoiceProducts] Fuzzy matched catalog product "${fuzzy.title}" (${fuzzy.sku}). Reusing.`);
+          item.matchedProductId = fuzzy.id;
+          item.matchedProductName = fuzzy.title;
+          item.isNewProduct = false;
+          createdMap.set(item.id, fuzzy);
+          continue;
+        }
+      }
 
       // 1. Ensure Series exists in database under target publisher
       let finalSeriesId = item.matchedSeriesId;
@@ -932,6 +983,7 @@ export const autoRegisterInvoiceProducts = async (
       item.matchedProductName = created.title;
       item.isNewProduct = false;
       createdMap.set(item.id, created);
+      catalogProducts.push(created);
     } catch (err: any) {
       console.error(`Could not auto-register product "${item.title}":`, err);
       throw new Error(`Failed to register book "${item.title}": ${err?.message || 'Catalog error'}`);

@@ -703,7 +703,7 @@ export const Inventory: React.FC = () => {
             className="border-amber-300 text-amber-900 hover:bg-amber-50 font-bold"
             leftIcon={<RotateCcw className="w-4 h-4 text-amber-600" />}
           >
-            اسٹاک درستگی (Stock Audit)
+            اسٹاک درستگی و ڈپلیکیٹ خاتمہ (Audit & Merge)
           </Button>
 
           <Button
@@ -1403,6 +1403,7 @@ export const Inventory: React.FC = () => {
         isOpen={isStockAuditModalOpen}
         onClose={() => setIsStockAuditModalOpen(false)}
         products={products}
+        publisherId={productFilters.publisherId}
         publisherName={publishersList.find((p) => p.id === productFilters.publisherId)?.name}
         onSuccess={() => {
           loadProducts(null);

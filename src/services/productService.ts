@@ -30,7 +30,10 @@ import {
   matchesClassHierarchy,
   matchesSearchTokens,
   sortProductsByClassSequence,
+  normalizePublisherKey,
+  normalizeClassString,
 } from '../utils/purchaseFormHelpers';
+import { clearProductSearchCache } from './productSearchService';
 
 export interface ProductFilters {
   classification?: ItemClassification | 'all';
@@ -810,4 +813,306 @@ export const backfillPublishersFromProducts = async (
   );
 
   return { publishersCreated, productsMapped };
+};
+
+// ---------------------------------------------------------------------------------
+// CATALOG AUDIT & DEDUPLICATION SERVICES
+// ---------------------------------------------------------------------------------
+
+/**
+ * Normalizes book title for deduplication comparison (lowercased, alphanumeric only).
+ */
+export const normalizeProductTitle = (title: string): string => {
+  if (!title) return '';
+  return title
+    .toLowerCase()
+    .replace(/[^a-z0-9]/g, '');
+};
+
+/**
+ * Fetches the entire active catalog (up to 2000 products) for comprehensive audit
+ * and duplicate detection, optionally filtered by publisher.
+ */
+export const getAllProductsForAudit = async (publisherId?: string): Promise<ProductDocument[]> => {
+  if (!db) return [];
+  try {
+    const productsRef = collection(db, 'products');
+    const snap = await getDocs(query(productsRef, where('isActive', '==', true), limit(2000)));
+    let list: ProductDocument[] = snap.docs.map((d) => ({
+      ...(d.data() as ProductDocument),
+      id: d.id,
+    }));
+    if (publisherId && publisherId !== 'all') {
+      list = list.filter((p) => matchesPublisherHierarchy(p, publisherId));
+    }
+    return sortProductsByClassSequence(list);
+  } catch (err) {
+    console.error('Error fetching products for audit:', err);
+    return [];
+  }
+};
+
+export interface DuplicateProductGroup {
+  groupKey: string;
+  normalizedTitle: string;
+  title: string;
+  publisherName?: string;
+  publisherId?: string;
+  seriesName?: string;
+  primaryProduct: ProductDocument;
+  duplicateProducts: ProductDocument[];
+  allProducts: ProductDocument[];
+  totalStock: number;
+}
+
+/**
+ * Scans an array of products and identifies duplicate groups sharing the same normalized
+ * title and publisher hierarchy.
+ */
+export const findDuplicateProductGroups = (products: ProductDocument[]): DuplicateProductGroup[] => {
+  const groupsMap = new Map<string, ProductDocument[]>();
+
+  for (const p of products) {
+    if (!p.title) continue;
+    const normTitle = normalizeProductTitle(p.title);
+    if (!normTitle) continue;
+
+    const pubKey = normalizePublisherKey(p.publisherId || p.publisherName || p.authorOrPublisher) || 'general';
+    const classKey = normalizeClassString(p.targetClass || p.edition || p.className);
+
+    const key = `${pubKey}__${normTitle}${classKey ? `__${classKey}` : ''}`;
+    const existing = groupsMap.get(key) || [];
+    existing.push(p);
+    groupsMap.set(key, existing);
+  }
+
+  const result: DuplicateProductGroup[] = [];
+
+  for (const [key, prods] of groupsMap.entries()) {
+    if (prods.length > 1) {
+      // Pick primary product: prefer oldest created or lowest SKU
+      const sorted = [...prods].sort((a, b) => {
+        const dateA = a.createdAt ? new Date(a.createdAt).getTime() : 0;
+        const dateB = b.createdAt ? new Date(b.createdAt).getTime() : 0;
+        if (dateA !== 0 && dateB !== 0 && dateA !== dateB) return dateA - dateB;
+        return (a.sku || '').localeCompare(b.sku || '');
+      });
+
+      const primary = sorted[0];
+      const duplicates = sorted.slice(1);
+      const totalStock = prods.reduce((sum, p) => sum + (p.currentStock || 0), 0);
+
+      result.push({
+        groupKey: key,
+        normalizedTitle: normalizeProductTitle(primary.title),
+        title: primary.title,
+        publisherName: primary.publisherName || primary.authorOrPublisher,
+        publisherId: primary.publisherId,
+        seriesName: primary.seriesName,
+        primaryProduct: primary,
+        duplicateProducts: duplicates,
+        allProducts: prods,
+        totalStock,
+      });
+    }
+  }
+
+  return result;
+};
+
+export interface MergeDuplicateProductsParams {
+  primaryProductId: string;
+  duplicateProductIds: string[];
+  targetStock?: number;
+  userId?: string;
+  userEmail?: string;
+}
+
+export interface MergeResult {
+  success: boolean;
+  primaryProduct: ProductDocument;
+  mergedCount: number;
+  migratedStockBatches: number;
+  finalStock: number;
+}
+
+/**
+ * Safely merges duplicate product documents into a primary SKU.
+ * - Reassigns all FIFO stockBatches to point to primary product ID.
+ * - Updates primary product stock to targetStock.
+ * - Safely deletes duplicate product documents.
+ * - Recalculates and updates inventory_summary deltas with 100% mathematical integrity.
+ * - Logs an audit event and clears product search cache.
+ */
+export const mergeDuplicateProducts = async (
+  params: MergeDuplicateProductsParams
+): Promise<MergeResult> => {
+  if (!db) throw new Error('Firestore not initialized');
+  const {
+    primaryProductId,
+    duplicateProductIds,
+    targetStock,
+    userId = 'system',
+    userEmail = 'admin@sadiqbookagency.com',
+  } = params;
+
+  if (!primaryProductId) throw new Error('Primary product ID is required');
+  if (!duplicateProductIds || duplicateProductIds.length === 0) {
+    throw new Error('At least one duplicate product ID is required');
+  }
+
+  // 1. Fetch Primary Product
+  const primaryDoc = await getProductById(primaryProductId);
+  if (!primaryDoc) {
+    throw new Error(`Primary product "${primaryProductId}" not found`);
+  }
+
+  // 2. Fetch Duplicate Products
+  const duplicates: ProductDocument[] = [];
+  for (const dupId of duplicateProductIds) {
+    if (dupId === primaryProductId) continue;
+    const dup = await getProductById(dupId);
+    if (dup) duplicates.push(dup);
+  }
+
+  if (duplicates.length === 0) {
+    throw new Error('No valid duplicate products found to merge');
+  }
+
+  const primaryStock = primaryDoc.currentStock || 0;
+  const dupStockSum = duplicates.reduce((acc, d) => acc + (d.currentStock || 0), 0);
+  const finalStock =
+    targetStock !== undefined ? Math.max(0, targetStock) : primaryStock + dupStockSum;
+
+  // 3. Migrate all stockBatches pointing to duplicate products
+  let migratedBatchesCount = 0;
+  for (const dup of duplicates) {
+    try {
+      const bSnap = await getDocs(
+        query(collection(db, 'stockBatches'), where('productId', '==', dup.id))
+      );
+      for (const bDoc of bSnap.docs) {
+        await updateDoc(doc(db, 'stockBatches', bDoc.id), {
+          productId: primaryDoc.id,
+          productTitle: primaryDoc.title,
+          productName: primaryDoc.title,
+          sku: primaryDoc.sku,
+        });
+        migratedBatchesCount++;
+      }
+    } catch (batchErr) {
+      console.warn(`Could not migrate stock batches for ${dup.id}:`, batchErr);
+    }
+  }
+
+  // 4. Record stock movement for primary product
+  const stockDiff = finalStock - primaryStock;
+  const moveRef = doc(collection(db, 'stockMovements'));
+  const movement: StockMovementDocument = {
+    id: moveRef.id,
+    productId: primaryDoc.id,
+    productName: primaryDoc.title,
+    movementType: stockDiff >= 0 ? 'in' : 'out',
+    quantity: Math.abs(stockDiff),
+    previousStock: primaryStock,
+    newStock: finalStock,
+    reason: 'adjustment',
+    referenceDocId: 'DUPLICATE_MERGE',
+    recordedByUserId: userId,
+    createdAt: new Date().toISOString(),
+  };
+  await setDoc(moveRef, movement);
+
+  // 5. Delete duplicate product documents from Firestore
+  for (const dup of duplicates) {
+    await deleteDoc(doc(db, 'products', dup.id));
+  }
+
+  // 6. Update Primary Product with finalStock
+  const now = new Date().toISOString();
+  await updateDoc(doc(db, 'products', primaryDoc.id), {
+    currentStock: finalStock,
+    updatedAt: now,
+  });
+
+  // 7. Calculate deltas for Inventory Summary to preserve mathematical and accounting integrity
+  const deltaProducts = -duplicates.length;
+  const deltaStockQty = finalStock - (primaryStock + dupStockSum);
+  const oldTotalCostVal =
+    primaryStock * primaryDoc.costPrice +
+    duplicates.reduce(
+      (acc, d) => acc + (d.currentStock || 0) * (d.costPrice || primaryDoc.costPrice),
+      0
+    );
+  const newTotalCostVal = finalStock * primaryDoc.costPrice;
+  const deltaStockVal = Math.round((newTotalCostVal - oldTotalCostVal) * 100) / 100;
+
+  const wasPrimaryLow = primaryStock <= (primaryDoc.lowStockThreshold || 0);
+  const isPrimaryLow = finalStock <= (primaryDoc.lowStockThreshold || 0);
+  const dupLowCount = duplicates.filter(
+    (d) => (d.currentStock || 0) <= (d.lowStockThreshold || 0)
+  ).length;
+  const lowStockDelta = (isPrimaryLow ? 1 : 0) - (wasPrimaryLow ? 1 : 0) - dupLowCount;
+
+  await updateInventorySummaryDeltas({
+    productsDelta: deltaProducts,
+    stockQtyDelta: deltaStockQty,
+    stockValueDelta: deltaStockVal,
+    lowStockDelta,
+  });
+
+  // 8. Clear search cache so POS and search get fresh data immediately
+  clearProductSearchCache();
+
+  // 9. Log audit event
+  await logAuditEvent(
+    'MERGE_DUPLICATE_PRODUCTS',
+    'products',
+    `Merged ${duplicates.length} duplicate products (${duplicates.map((d) => d.sku).join(', ')}) into ${primaryDoc.title} (${primaryDoc.sku}). Final Stock: ${finalStock}. Batches migrated: ${migratedBatchesCount}`,
+    primaryDoc.id,
+    userId,
+    userEmail
+  );
+
+  return {
+    success: true,
+    primaryProduct: { ...primaryDoc, currentStock: finalStock, updatedAt: now },
+    mergedCount: duplicates.length,
+    migratedStockBatches: migratedBatchesCount,
+    finalStock,
+  };
+};
+
+/**
+ * Automatically merges all detected duplicate product groups in the store catalog.
+ */
+export const autoMergeAllDuplicates = async (
+  userId = 'system',
+  userEmail = 'admin@sadiqbookagency.com'
+): Promise<{ mergedGroups: number; deletedProducts: number }> => {
+  const allProducts = await getAllProductsForAudit();
+  const groups = findDuplicateProductGroups(allProducts);
+
+  let mergedGroups = 0;
+  let deletedProducts = 0;
+
+  for (const group of groups) {
+    try {
+      const res = await mergeDuplicateProducts({
+        primaryProductId: group.primaryProduct.id,
+        duplicateProductIds: group.duplicateProducts.map((d) => d.id),
+        targetStock: group.totalStock,
+        userId,
+        userEmail,
+      });
+      if (res.success) {
+        mergedGroups++;
+        deletedProducts += res.mergedCount;
+      }
+    } catch (err) {
+      console.error(`Failed to auto-merge group "${group.title}":`, err);
+    }
+  }
+
+  return { mergedGroups, deletedProducts };
 };
