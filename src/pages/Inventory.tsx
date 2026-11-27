@@ -15,7 +15,6 @@ import {
   Layers,
   Tag,
   ArrowRight,
-  RotateCcw,
 } from 'lucide-react';
 import { useAuth } from '../hooks/useAuth';
 import { useToast } from '../hooks/useToast';
@@ -29,7 +28,6 @@ import { SearchInput } from '../components/common/SearchInput';
 import { ProductFormModal } from '../components/inventory/ProductFormModal';
 import { ProductDetailModal } from '../components/inventory/ProductDetailModal';
 import { StockAdjustmentModal } from '../components/inventory/StockAdjustmentModal';
-import { StockAuditModal } from '../components/inventory/StockAuditModal';
 import { ProductHistoryModal } from '../components/inventory/ProductHistoryModal';
 import { PublisherSeriesManagerModal } from '../components/inventory/PublisherSeriesManagerModal';
 import { PriceListTable } from '../components/inventory/PriceListTable';
@@ -109,7 +107,6 @@ export const Inventory: React.FC = () => {
   const [viewingProduct, setViewingProduct] = useState<ProductDocument | null>(null);
   const [historyProduct, setHistoryProduct] = useState<ProductDocument | null>(null);
   const [isAdjustmentModalOpen, setIsAdjustmentModalOpen] = useState(false);
-  const [isStockAuditModalOpen, setIsStockAuditModalOpen] = useState(false);
   const [selectedProductForAdjustment, setSelectedProductForAdjustment] = useState<string | undefined>();
   const [isPublisherModalOpen, setIsPublisherModalOpen] = useState(false);
   const [publishersList, setPublishersList] = useState<PublisherDocument[]>([]);
@@ -694,16 +691,6 @@ export const Inventory: React.FC = () => {
             leftIcon={<ArrowUpDown className="w-4 h-4 text-[#071F49]" />}
           >
             Adjust Stock
-          </Button>
-
-          <Button
-            variant="outline"
-            size="sm"
-            onClick={() => setIsStockAuditModalOpen(true)}
-            className="border-amber-300 text-amber-900 hover:bg-amber-50 font-bold"
-            leftIcon={<RotateCcw className="w-4 h-4 text-amber-600" />}
-          >
-            اسٹاک درستگی و ڈپلیکیٹ خاتمہ (Audit & Merge)
           </Button>
 
           <Button
@@ -1393,19 +1380,6 @@ export const Inventory: React.FC = () => {
         selectedProductId={selectedProductForAdjustment}
         onSuccess={() => {
           success('Stock successfully adjusted and audit logged.');
-          loadProducts(null);
-          loadMovements(null);
-          loadSummary();
-        }}
-      />
-
-      <StockAuditModal
-        isOpen={isStockAuditModalOpen}
-        onClose={() => setIsStockAuditModalOpen(false)}
-        products={products}
-        publisherId={productFilters.publisherId}
-        publisherName={publishersList.find((p) => p.id === productFilters.publisherId)?.name}
-        onSuccess={() => {
           loadProducts(null);
           loadMovements(null);
           loadSummary();

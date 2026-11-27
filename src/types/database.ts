@@ -198,6 +198,7 @@ export interface ProductDocument {
   id: string;
   sku: string;
   barcode?: string;
+  qrCode?: string;
   title: string;
   classification: ItemClassification;
   categoryId: string;
@@ -394,6 +395,14 @@ export interface SaleDocument {
   totalReturnedAmount?: number;
   lastReturnNo?: string;
   returnedAt?: string;
+  editHistory?: Array<{
+    editedAt: string;
+    editedByUserId?: string;
+    editedByEmail?: string;
+    oldGrandTotal: number;
+    newGrandTotal: number;
+    reason?: string;
+  }>;
   createdAt: string;
   updatedAt: string;
 }
@@ -521,6 +530,7 @@ export interface ExpenseDocument {
 // 11. Stock Movements Collection ('stockMovements')
 export type StockMovementReason =
   | 'sale'
+  | 'sale_edit'
   | 'purchase'
   | 'purchase_edit'
   | 'purchase_deletion'

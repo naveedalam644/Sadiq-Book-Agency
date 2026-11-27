@@ -34,7 +34,7 @@ import {
   type ProcessSaleItemInput,
 } from '../../services/saleService';
 import { calculateInvoiceDueDate } from '../../services/dueDateService';
-import { formatCurrency } from '../../utils/formatters';
+import { formatCurrency, getBusinessTodayYMD } from '../../utils/formatters';
 import { useAuth } from '../../hooks/useAuth';
 import { getActivePublishers } from '../../services/publisherService';
 import { getSeriesByPublisher } from '../../services/seriesService';
@@ -72,7 +72,7 @@ export const CustomerBillModal: React.FC<CustomerBillModalProps> = ({
   const { currentUser, firebaseUser, isAdmin } = useAuth();
 
   // Form State
-  const [billDate, setBillDate] = useState(() => new Date().toISOString().split('T')[0]);
+  const [billDate, setBillDate] = useState(() => getBusinessTodayYMD());
   const [dueDate, setDueDate] = useState<string>('');
   const [items, setItems] = useState<BillLineItem[]>([]);
   const [paymentMethod, setPaymentMethod] = useState<'credit' | 'cash' | 'bank_transfer'>('credit');
@@ -110,7 +110,7 @@ export const CustomerBillModal: React.FC<CustomerBillModalProps> = ({
   // 1. Initialize modal state when opened or customer changes
   useEffect(() => {
     if (isOpen && customer) {
-      setBillDate(new Date().toISOString().split('T')[0]);
+      setBillDate(getBusinessTodayYMD());
       setItems([]);
       setPaymentMethod('credit');
       setCashTendered('0');

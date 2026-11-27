@@ -7,7 +7,7 @@ import { Button } from '../common/Button';
 import { WhatsAppIcon } from '../common/WhatsAppIcon';
 import type { CustomerDocument, PaymentDocument } from '../../types/database';
 import { recordCustomerPaymentTransaction } from '../../services/ledgerService';
-import { formatCurrency } from '../../utils/formatters';
+import { formatCurrency, getBusinessTodayYMD } from '../../utils/formatters';
 import { WhatsAppMessageModal } from '../common/WhatsAppMessageModal';
 import { buildPaymentReceivedWhatsAppMessage } from '../../utils/whatsappTemplates';
 
@@ -27,7 +27,7 @@ export const KhataPaymentModal: React.FC<KhataPaymentModalProps> = ({
   const [amount, setAmount] = useState<number | ''>('');
   const [paymentMode, setPaymentMode] = useState<'cash' | 'bank_transfer' | 'cheque'>('cash');
   const [transactionReference, setTransactionReference] = useState('');
-  const [paymentDate, setPaymentDate] = useState(new Date().toISOString().split('T')[0]);
+  const [paymentDate, setPaymentDate] = useState(() => getBusinessTodayYMD());
   const [notes, setNotes] = useState('');
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
@@ -49,7 +49,7 @@ export const KhataPaymentModal: React.FC<KhataPaymentModalProps> = ({
       setAmount(bal > 0 ? bal : '');
       setPaymentMode('cash');
       setTransactionReference('');
-      setPaymentDate(new Date().toISOString().split('T')[0]);
+      setPaymentDate(getBusinessTodayYMD());
       setNotes('');
       setFormError(null);
       setIsSubmitting(false);

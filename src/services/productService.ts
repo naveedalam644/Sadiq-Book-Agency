@@ -30,10 +30,7 @@ import {
   matchesClassHierarchy,
   matchesSearchTokens,
   sortProductsByClassSequence,
-  normalizePublisherKey,
-  normalizeClassString,
 } from '../utils/purchaseFormHelpers';
-import { clearProductSearchCache } from './productSearchService';
 
 export interface ProductFilters {
   classification?: ItemClassification | 'all';
@@ -221,6 +218,7 @@ export const getProductById = async (id: string): Promise<ProductDocument | null
 export interface CreateProductInput {
   sku: string;
   barcode?: string;
+  qrCode?: string;
   title: string;
   classification: ItemClassification;
   categoryId: string;
@@ -264,10 +262,17 @@ export const createProduct = async (
       : (auth?.currentUser?.uid || userId || 'system');
   const effectiveUserEmail = auth?.currentUser?.email || userEmail;
 
-  // Check unique SKU
-  const isUnique = await checkSkuUnique(input.sku);
-  if (!isUnique) {
-    throw new Error(`SKU "${input.sku}" is already assigned to another product.`);
+  // Comprehensive duplicate prevention: SKU, Barcode, and QR Code
+  const dupCheck = await checkProductDuplicate({
+    sku: input.sku,
+    barcode: input.barcode,
+    qrCode: input.qrCode,
+  });
+  if (dupCheck.isDuplicate && dupCheck.existingProduct) {
+    throw new Error(
+      dupCheck.warningMessage ||
+      `This item already exists. A product with this ${dupCheck.matchedField} ("${dupCheck.matchedValue}") is already registered as "${dupCheck.existingProduct.title}" (SKU: ${dupCheck.existingProduct.sku}).`
+    );
   }
 
   // Resolve and validate Publisher & Series hierarchy
@@ -322,6 +327,7 @@ export const createProduct = async (
     id: prodRef.id,
     sku: input.sku.trim().toUpperCase(),
     barcode: input.barcode?.trim() || '',
+    qrCode: input.qrCode?.trim() || undefined,
     title: input.title.trim(),
     classification: input.classification,
     categoryId: input.categoryId,
@@ -420,10 +426,17 @@ export const updateProduct = async (
   const existing = await getProductById(id);
   if (!existing) throw new Error('Product not found');
 
-  if (updates.sku && updates.sku.trim().toUpperCase() !== existing.sku) {
-    const isUnique = await checkSkuUnique(updates.sku, id);
-    if (!isUnique) {
-      throw new Error(`SKU "${updates.sku}" is already assigned to another product.`);
+  if (updates.sku || updates.barcode !== undefined || updates.qrCode !== undefined) {
+    const dupCheck = await checkProductDuplicate({
+      sku: updates.sku || existing.sku,
+      barcode: updates.barcode !== undefined ? updates.barcode : existing.barcode,
+      qrCode: updates.qrCode !== undefined ? updates.qrCode : existing.qrCode,
+    }, id);
+    if (dupCheck.isDuplicate && dupCheck.existingProduct) {
+      throw new Error(
+        dupCheck.warningMessage ||
+        `This item already exists. A product with this ${dupCheck.matchedField} ("${dupCheck.matchedValue}") is already registered as "${dupCheck.existingProduct.title}" (SKU: ${dupCheck.existingProduct.sku}).`
+      );
     }
   }
 
@@ -513,6 +526,8 @@ export const updateProduct = async (
   const updatedDocData: Partial<ProductDocument> = {
     ...updates,
     ...(updates.sku && { sku: updates.sku.trim().toUpperCase() }),
+    ...(updates.barcode !== undefined && { barcode: updates.barcode.trim() || undefined }),
+    ...(updates.qrCode !== undefined && { qrCode: updates.qrCode.trim() || undefined }),
     ...(updates.title && {
       title: updates.title.trim(),
       titleSearch: updates.title.trim().toLowerCase(),
@@ -829,290 +844,127 @@ export const normalizeProductTitle = (title: string): string => {
     .replace(/[^a-z0-9]/g, '');
 };
 
+export interface DuplicateCheckResult {
+  isDuplicate: boolean;
+  matchedField?: 'SKU Code' | 'Barcode' | 'QR Code';
+  matchedValue?: string;
+  existingProduct?: ProductDocument;
+  warningMessage?: string;
+}
+
 /**
- * Fetches the entire active catalog (up to 2000 products) for comprehensive audit
- * and duplicate detection, optionally filtered by publisher.
+ * Checks SKU Code, Barcode, and QR Code against existing catalog products.
+ * Rules:
+ * 1. Checks SKU Code against existing products (normalized: trimmed & uppercase).
+ * 2. Checks Barcode against existing products (normalized: trimmed).
+ * 3. Checks QR Code against existing products (normalized: trimmed).
+ * 4. Empty/absent identifiers are treated as absent, never as duplicates.
+ * 5. Returns a structured warning message identifying the existing product and matched code.
  */
-export const getAllProductsForAudit = async (publisherId?: string): Promise<ProductDocument[]> => {
-  if (!db) return [];
+export const checkProductDuplicate = async (
+  identifiers: { sku?: string; barcode?: string; qrCode?: string },
+  excludeProductId?: string
+): Promise<DuplicateCheckResult> => {
+  if (!db) return { isDuplicate: false };
+
+  const normSku = identifiers.sku?.trim().toUpperCase();
+  const normBarcode = identifiers.barcode?.trim();
+  const normQrCode = identifiers.qrCode?.trim();
+
   try {
     const productsRef = collection(db, 'products');
-    const snap = await getDocs(query(productsRef, where('isActive', '==', true), limit(2000)));
-    let list: ProductDocument[] = snap.docs.map((d) => ({
-      ...(d.data() as ProductDocument),
-      id: d.id,
-    }));
-    if (publisherId && publisherId !== 'all') {
-      list = list.filter((p) => matchesPublisherHierarchy(p, publisherId));
+
+    // 1. Check SKU Code
+    if (normSku) {
+      const qSku = query(productsRef, where('sku', '==', normSku), limit(2));
+      const snap = await getDocs(qSku);
+      for (const d of snap.docs) {
+        if (!excludeProductId || d.id !== excludeProductId) {
+          const existing = { ...(d.data() as ProductDocument), id: d.id };
+          return {
+            isDuplicate: true,
+            matchedField: 'SKU Code',
+            matchedValue: normSku,
+            existingProduct: existing,
+            warningMessage: `This item already exists. A product with this SKU Code ("${normSku}") is already registered as "${existing.title}" (SKU: ${existing.sku}).`,
+          };
+        }
+      }
     }
-    return sortProductsByClassSequence(list);
+
+    // 2. Check Barcode (also against existing QR codes)
+    if (normBarcode) {
+      const qBar = query(productsRef, where('barcode', '==', normBarcode), limit(2));
+      const snapBar = await getDocs(qBar);
+      for (const d of snapBar.docs) {
+        if (!excludeProductId || d.id !== excludeProductId) {
+          const existing = { ...(d.data() as ProductDocument), id: d.id };
+          return {
+            isDuplicate: true,
+            matchedField: 'Barcode',
+            matchedValue: normBarcode,
+            existingProduct: existing,
+            warningMessage: `This item already exists. A product with this Barcode ("${normBarcode}") is already registered as "${existing.title}" (SKU: ${existing.sku}).`,
+          };
+        }
+      }
+
+      const qBarAsQr = query(productsRef, where('qrCode', '==', normBarcode), limit(2));
+      const snapBarAsQr = await getDocs(qBarAsQr);
+      for (const d of snapBarAsQr.docs) {
+        if (!excludeProductId || d.id !== excludeProductId) {
+          const existing = { ...(d.data() as ProductDocument), id: d.id };
+          return {
+            isDuplicate: true,
+            matchedField: 'Barcode',
+            matchedValue: normBarcode,
+            existingProduct: existing,
+            warningMessage: `This item already exists. A product with this Barcode ("${normBarcode}") is already registered as QR Code for "${existing.title}" (SKU: ${existing.sku}).`,
+          };
+        }
+      }
+    }
+
+    // 3. Check QR Code (also against existing barcodes)
+    if (normQrCode) {
+      const qQr = query(productsRef, where('qrCode', '==', normQrCode), limit(2));
+      const snapQr = await getDocs(qQr);
+      for (const d of snapQr.docs) {
+        if (!excludeProductId || d.id !== excludeProductId) {
+          const existing = { ...(d.data() as ProductDocument), id: d.id };
+          return {
+            isDuplicate: true,
+            matchedField: 'QR Code',
+            matchedValue: normQrCode,
+            existingProduct: existing,
+            warningMessage: `This item already exists. A product with this QR Code ("${normQrCode}") is already registered as "${existing.title}" (SKU: ${existing.sku}).`,
+          };
+        }
+      }
+
+      const qQrAsBar = query(productsRef, where('barcode', '==', normQrCode), limit(2));
+      const snapQrAsBar = await getDocs(qQrAsBar);
+      for (const d of snapQrAsBar.docs) {
+        if (!excludeProductId || d.id !== excludeProductId) {
+          const existing = { ...(d.data() as ProductDocument), id: d.id };
+          return {
+            isDuplicate: true,
+            matchedField: 'QR Code',
+            matchedValue: normQrCode,
+            existingProduct: existing,
+            warningMessage: `This item already exists. A product with this QR Code ("${normQrCode}") is already registered as Barcode for "${existing.title}" (SKU: ${existing.sku}).`,
+          };
+        }
+      }
+    }
+
+    return { isDuplicate: false };
   } catch (err) {
-    console.error('Error fetching products for audit:', err);
-    return [];
+    console.error('Error during product duplicate validation:', err);
+    return { isDuplicate: false };
   }
 };
 
-export interface DuplicateProductGroup {
-  groupKey: string;
-  normalizedTitle: string;
-  title: string;
-  publisherName?: string;
-  publisherId?: string;
-  seriesName?: string;
-  primaryProduct: ProductDocument;
-  duplicateProducts: ProductDocument[];
-  allProducts: ProductDocument[];
-  totalStock: number;
-}
 
-/**
- * Scans an array of products and identifies duplicate groups sharing the same normalized
- * title and publisher hierarchy.
- */
-export const findDuplicateProductGroups = (products: ProductDocument[]): DuplicateProductGroup[] => {
-  const groupsMap = new Map<string, ProductDocument[]>();
 
-  for (const p of products) {
-    if (!p.title) continue;
-    const normTitle = normalizeProductTitle(p.title);
-    if (!normTitle) continue;
 
-    const pubKey = normalizePublisherKey(p.publisherId || p.publisherName || p.authorOrPublisher) || 'general';
-    const classKey = normalizeClassString(p.targetClass || p.edition || p.className);
-
-    const key = `${pubKey}__${normTitle}${classKey ? `__${classKey}` : ''}`;
-    const existing = groupsMap.get(key) || [];
-    existing.push(p);
-    groupsMap.set(key, existing);
-  }
-
-  const result: DuplicateProductGroup[] = [];
-
-  for (const [key, prods] of groupsMap.entries()) {
-    if (prods.length > 1) {
-      // Pick primary product: prefer oldest created or lowest SKU
-      const sorted = [...prods].sort((a, b) => {
-        const dateA = a.createdAt ? new Date(a.createdAt).getTime() : 0;
-        const dateB = b.createdAt ? new Date(b.createdAt).getTime() : 0;
-        if (dateA !== 0 && dateB !== 0 && dateA !== dateB) return dateA - dateB;
-        return (a.sku || '').localeCompare(b.sku || '');
-      });
-
-      const primary = sorted[0];
-      const duplicates = sorted.slice(1);
-      const totalStock = prods.reduce((sum, p) => sum + (p.currentStock || 0), 0);
-
-      result.push({
-        groupKey: key,
-        normalizedTitle: normalizeProductTitle(primary.title),
-        title: primary.title,
-        publisherName: primary.publisherName || primary.authorOrPublisher,
-        publisherId: primary.publisherId,
-        seriesName: primary.seriesName,
-        primaryProduct: primary,
-        duplicateProducts: duplicates,
-        allProducts: prods,
-        totalStock,
-      });
-    }
-  }
-
-  return result;
-};
-
-export interface MergeDuplicateProductsParams {
-  primaryProductId: string;
-  duplicateProductIds: string[];
-  targetStock?: number;
-  userId?: string;
-  userEmail?: string;
-}
-
-export interface MergeResult {
-  success: boolean;
-  primaryProduct: ProductDocument;
-  mergedCount: number;
-  migratedStockBatches: number;
-  finalStock: number;
-}
-
-/**
- * Safely merges duplicate product documents into a primary SKU.
- * - Reassigns all FIFO stockBatches to point to primary product ID.
- * - Updates primary product stock to targetStock.
- * - Safely deletes duplicate product documents.
- * - Recalculates and updates inventory_summary deltas with 100% mathematical integrity.
- * - Logs an audit event and clears product search cache.
- */
-export const mergeDuplicateProducts = async (
-  params: MergeDuplicateProductsParams
-): Promise<MergeResult> => {
-  if (!db) throw new Error('Firestore not initialized');
-  const {
-    primaryProductId,
-    duplicateProductIds,
-    targetStock,
-    userId = 'system',
-    userEmail = 'admin@sadiqbookagency.com',
-  } = params;
-
-  if (!primaryProductId) throw new Error('Primary product ID is required');
-  if (!duplicateProductIds || duplicateProductIds.length === 0) {
-    throw new Error('At least one duplicate product ID is required');
-  }
-
-  // 1. Fetch Primary Product
-  const primaryDoc = await getProductById(primaryProductId);
-  if (!primaryDoc) {
-    throw new Error(`Primary product "${primaryProductId}" not found`);
-  }
-
-  // 2. Fetch Duplicate Products
-  const duplicates: ProductDocument[] = [];
-  for (const dupId of duplicateProductIds) {
-    if (dupId === primaryProductId) continue;
-    const dup = await getProductById(dupId);
-    if (dup) duplicates.push(dup);
-  }
-
-  if (duplicates.length === 0) {
-    throw new Error('No valid duplicate products found to merge');
-  }
-
-  const primaryStock = primaryDoc.currentStock || 0;
-  const dupStockSum = duplicates.reduce((acc, d) => acc + (d.currentStock || 0), 0);
-  const finalStock =
-    targetStock !== undefined ? Math.max(0, targetStock) : primaryStock + dupStockSum;
-
-  // 3. Migrate all stockBatches pointing to duplicate products
-  let migratedBatchesCount = 0;
-  for (const dup of duplicates) {
-    try {
-      const bSnap = await getDocs(
-        query(collection(db, 'stockBatches'), where('productId', '==', dup.id))
-      );
-      for (const bDoc of bSnap.docs) {
-        await updateDoc(doc(db, 'stockBatches', bDoc.id), {
-          productId: primaryDoc.id,
-          productTitle: primaryDoc.title,
-          productName: primaryDoc.title,
-          sku: primaryDoc.sku,
-        });
-        migratedBatchesCount++;
-      }
-    } catch (batchErr) {
-      console.warn(`Could not migrate stock batches for ${dup.id}:`, batchErr);
-    }
-  }
-
-  // 4. Record stock movement for primary product
-  const stockDiff = finalStock - primaryStock;
-  const moveRef = doc(collection(db, 'stockMovements'));
-  const movement: StockMovementDocument = {
-    id: moveRef.id,
-    productId: primaryDoc.id,
-    productName: primaryDoc.title,
-    movementType: stockDiff >= 0 ? 'in' : 'out',
-    quantity: Math.abs(stockDiff),
-    previousStock: primaryStock,
-    newStock: finalStock,
-    reason: 'adjustment',
-    referenceDocId: 'DUPLICATE_MERGE',
-    recordedByUserId: userId,
-    createdAt: new Date().toISOString(),
-  };
-  await setDoc(moveRef, movement);
-
-  // 5. Delete duplicate product documents from Firestore
-  for (const dup of duplicates) {
-    await deleteDoc(doc(db, 'products', dup.id));
-  }
-
-  // 6. Update Primary Product with finalStock
-  const now = new Date().toISOString();
-  await updateDoc(doc(db, 'products', primaryDoc.id), {
-    currentStock: finalStock,
-    updatedAt: now,
-  });
-
-  // 7. Calculate deltas for Inventory Summary to preserve mathematical and accounting integrity
-  const deltaProducts = -duplicates.length;
-  const deltaStockQty = finalStock - (primaryStock + dupStockSum);
-  const oldTotalCostVal =
-    primaryStock * primaryDoc.costPrice +
-    duplicates.reduce(
-      (acc, d) => acc + (d.currentStock || 0) * (d.costPrice || primaryDoc.costPrice),
-      0
-    );
-  const newTotalCostVal = finalStock * primaryDoc.costPrice;
-  const deltaStockVal = Math.round((newTotalCostVal - oldTotalCostVal) * 100) / 100;
-
-  const wasPrimaryLow = primaryStock <= (primaryDoc.lowStockThreshold || 0);
-  const isPrimaryLow = finalStock <= (primaryDoc.lowStockThreshold || 0);
-  const dupLowCount = duplicates.filter(
-    (d) => (d.currentStock || 0) <= (d.lowStockThreshold || 0)
-  ).length;
-  const lowStockDelta = (isPrimaryLow ? 1 : 0) - (wasPrimaryLow ? 1 : 0) - dupLowCount;
-
-  await updateInventorySummaryDeltas({
-    productsDelta: deltaProducts,
-    stockQtyDelta: deltaStockQty,
-    stockValueDelta: deltaStockVal,
-    lowStockDelta,
-  });
-
-  // 8. Clear search cache so POS and search get fresh data immediately
-  clearProductSearchCache();
-
-  // 9. Log audit event
-  await logAuditEvent(
-    'MERGE_DUPLICATE_PRODUCTS',
-    'products',
-    `Merged ${duplicates.length} duplicate products (${duplicates.map((d) => d.sku).join(', ')}) into ${primaryDoc.title} (${primaryDoc.sku}). Final Stock: ${finalStock}. Batches migrated: ${migratedBatchesCount}`,
-    primaryDoc.id,
-    userId,
-    userEmail
-  );
-
-  return {
-    success: true,
-    primaryProduct: { ...primaryDoc, currentStock: finalStock, updatedAt: now },
-    mergedCount: duplicates.length,
-    migratedStockBatches: migratedBatchesCount,
-    finalStock,
-  };
-};
-
-/**
- * Automatically merges all detected duplicate product groups in the store catalog.
- */
-export const autoMergeAllDuplicates = async (
-  userId = 'system',
-  userEmail = 'admin@sadiqbookagency.com'
-): Promise<{ mergedGroups: number; deletedProducts: number }> => {
-  const allProducts = await getAllProductsForAudit();
-  const groups = findDuplicateProductGroups(allProducts);
-
-  let mergedGroups = 0;
-  let deletedProducts = 0;
-
-  for (const group of groups) {
-    try {
-      const res = await mergeDuplicateProducts({
-        primaryProductId: group.primaryProduct.id,
-        duplicateProductIds: group.duplicateProducts.map((d) => d.id),
-        targetStock: group.totalStock,
-        userId,
-        userEmail,
-      });
-      if (res.success) {
-        mergedGroups++;
-        deletedProducts += res.mergedCount;
-      }
-    } catch (err) {
-      console.error(`Failed to auto-merge group "${group.title}":`, err);
-    }
-  }
-
-  return { mergedGroups, deletedProducts };
-};

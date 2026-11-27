@@ -17,7 +17,7 @@ import type {
 import {
   type CreateProductInput,
   generateSuggestedSku,
-  checkSkuUnique,
+  checkProductDuplicate,
 } from '../../services/productService';
 import { getActivePublishers, createPublisher } from '../../services/publisherService';
 import { getActiveSeriesByPublisher, createSeries } from '../../services/seriesService';
@@ -47,6 +47,7 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
   const [title, setTitle] = useState('');
   const [sku, setSku] = useState('');
   const [barcode, setBarcode] = useState('');
+  const [qrCode, setQrCode] = useState('');
   const [barcodeFeedback, setBarcodeFeedback] = useState<string | null>(null);
   const [isBarcodeModalOpen, setIsBarcodeModalOpen] = useState(false);
   const [classification, setClassification] = useState<ItemClassification>('book');
@@ -106,6 +107,7 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
       setTitle(initialData.title);
       setSku(initialData.sku);
       setBarcode(initialData.barcode || '');
+      setQrCode(initialData.qrCode || '');
       setClassification(initialData.classification || 'book');
 
       const matchedCat = categories.find(
@@ -170,6 +172,7 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
       setTitle('');
       setSku('');
       setBarcode(initialBarcode ? initialBarcode.trim() : '');
+      setQrCode('');
       setClassification('book');
       setCategoryId(categories.length > 0 ? categories[0].id : 'cat_primary');
       setSelectedPublisherId('');
@@ -329,9 +332,24 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
       return;
     }
 
-    const isUnique = await checkSkuUnique(sku, initialData?.id);
-    if (!isUnique) {
-      setSkuError(`SKU "${sku}" is already assigned to another product.`);
+    // Comprehensive duplicate prevention: Check SKU, Barcode, and QR Code
+    const dupCheck = await checkProductDuplicate(
+      {
+        sku: sku.trim().toUpperCase(),
+        barcode: barcode.trim() || undefined,
+        qrCode: qrCode.trim() || undefined,
+      },
+      initialData?.id
+    );
+
+    if (dupCheck.isDuplicate && dupCheck.existingProduct) {
+      const warning =
+        dupCheck.warningMessage ||
+        `This item already exists. A product with this ${dupCheck.matchedField} ("${dupCheck.matchedValue}") is already registered as "${dupCheck.existingProduct.title}" (SKU: ${dupCheck.existingProduct.sku}).`;
+      setFormError(warning);
+      if (dupCheck.matchedField === 'SKU Code') {
+        setSkuError(`SKU "${sku}" is already assigned to "${dupCheck.existingProduct.title}".`);
+      }
       return;
     }
 
@@ -389,6 +407,7 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
       title: title.trim(),
       sku: sku.trim().toUpperCase(),
       barcode: barcode.trim() || undefined,
+      qrCode: qrCode.trim() || undefined,
       classification,
       categoryId,
       categoryName: selectedCategory ? selectedCategory.name : '',
@@ -533,13 +552,13 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
           required
         />
 
-        {/* SKU & Barcode Inputs */}
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+        {/* SKU, Barcode & QR Code Unique Identifiers */}
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3.5">
           {/* SKU with Auto-generate */}
           <div>
             <div className="flex items-center justify-between mb-1.5">
               <label className="block text-xs font-semibold uppercase tracking-wider text-slate-700">
-                SKU (Stock Keeping Unit) <span className="text-rose-500">*</span>
+                SKU <span className="text-rose-500">*</span>
               </label>
               <button
                 type="button"
@@ -547,7 +566,7 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
                 className="text-xs text-[#071F49] hover:underline flex items-center gap-1 font-semibold cursor-pointer"
               >
                 <Sparkles className="w-3 h-3 text-[#071F49]" />
-                Auto-Generate
+                Auto
               </button>
             </div>
             <Input
@@ -566,7 +585,7 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
           <div>
             <div className="flex items-center justify-between mb-1.5">
               <label className="block text-xs font-semibold uppercase tracking-wider text-slate-700">
-                Barcode / ISBN (Optional)
+                Barcode / ISBN
               </label>
               <button
                 type="button"
@@ -582,13 +601,13 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
               <Input
                 id="product-barcode-input"
                 data-barcode-field="true"
-                placeholder="Scan or enter barcode (e.g. 9789691234567)"
+                placeholder="Barcode (e.g. 9789691234567)"
                 value={barcode}
                 onChange={(e) => {
                   setBarcode(e.target.value);
                   if (barcodeFeedback) setBarcodeFeedback(null);
                 }}
-                helperText={barcodeFeedback ? undefined : "Scan with gun directly, type, or use camera"}
+                helperText={barcodeFeedback ? undefined : "Scan or type"}
               />
               <button
                 type="button"
@@ -605,6 +624,22 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
                 {barcodeFeedback}
               </p>
             )}
+          </div>
+
+          {/* QR Code (Optional) */}
+          <div>
+            <div className="flex items-center justify-between mb-1.5">
+              <label className="block text-xs font-semibold uppercase tracking-wider text-slate-700">
+                QR Code (Optional)
+              </label>
+            </div>
+            <Input
+              id="product-qrcode-input"
+              placeholder="QR Code identifier"
+              value={qrCode}
+              onChange={(e) => setQrCode(e.target.value)}
+              helperText="Optional QR identifier"
+            />
           </div>
         </div>
 

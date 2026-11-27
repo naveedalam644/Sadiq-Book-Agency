@@ -6,8 +6,6 @@ import {
   Edit2,
   Trash2,
   AlertTriangle,
-  Sparkles,
-  RotateCcw,
 } from 'lucide-react';
 import { useAuth } from '../hooks/useAuth';
 import { useToast } from '../hooks/useToast';
@@ -18,7 +16,6 @@ import { Table, type Column } from '../components/common/Table';
 import { SearchInput } from '../components/common/SearchInput';
 import { PurchaseFormModal } from '../components/purchases/PurchaseFormModal';
 import { PurchaseDetailModal } from '../components/purchases/PurchaseDetailModal';
-import { AiInvoiceScanModal, type AppliedAiPurchaseData } from '../components/purchases/AiInvoiceScanModal';
 import type { PurchaseDocument, SupplierDocument, ProductDocument } from '../types/database';
 import {
   getPurchasesPaginated,
@@ -53,21 +50,11 @@ export const Purchases: React.FC = () => {
 
   // Modals
   const [isFormModalOpen, setIsFormModalOpen] = useState(false);
-  const [isAiScanModalOpen, setIsAiScanModalOpen] = useState(false);
-  const [preloadedAiPurchase, setPreloadedAiPurchase] = useState<AppliedAiPurchaseData | null>(null);
   const [viewingPurchase, setViewingPurchase] = useState<PurchaseDocument | null>(null);
   const [editingPurchase, setEditingPurchase] = useState<PurchaseDocument | null>(null);
   const [deletingPurchase, setDeletingPurchase] = useState<PurchaseDocument | null>(null);
-  const [isUndoModalOpen, setIsUndoModalOpen] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [isDeleting, setIsDeleting] = useState(false);
-
-  const handleApplyAiDataFromPage = (data: AppliedAiPurchaseData) => {
-    setIsAiScanModalOpen(false);
-    setPreloadedAiPurchase(data);
-    setEditingPurchase(null);
-    setIsFormModalOpen(true);
-  };
 
   const filtersRef = useRef(filters);
   useEffect(() => {
@@ -325,37 +312,10 @@ export const Purchases: React.FC = () => {
 
         <div className="flex items-center gap-2 flex-wrap">
           <Button
-            variant="outline"
-            size="sm"
-            onClick={() => {
-              loadPrerequisites();
-              setIsAiScanModalOpen(true);
-            }}
-            className="border-[#F5B51B] text-[#071F49] hover:bg-amber-50 font-bold"
-            leftIcon={<Sparkles className="w-4 h-4 text-[#F5B51B]" />}
-          >
-            AI Bill Scanner
-          </Button>
-
-          <Button
-            variant="outline"
-            size="sm"
-            onClick={() => {
-              loadPurchases(null);
-              setIsUndoModalOpen(true);
-            }}
-            className="border-rose-300 text-rose-700 hover:bg-rose-50 font-bold"
-            leftIcon={<RotateCcw className="w-4 h-4 text-rose-600" />}
-          >
-            Undo AI Bill (بل منسوخ کریں)
-          </Button>
-
-          <Button
             variant="gold"
             size="sm"
             onClick={() => {
               setEditingPurchase(null);
-              setPreloadedAiPurchase(null);
               loadPrerequisites();
               setIsFormModalOpen(true);
             }}
@@ -439,18 +399,12 @@ export const Purchases: React.FC = () => {
         onClose={() => {
           setIsFormModalOpen(false);
           setEditingPurchase(null);
-          setPreloadedAiPurchase(null);
         }}
         onSubmit={handleSubmit}
         suppliers={suppliers}
         products={products}
         isLoading={isSubmitting}
         initialData={editingPurchase}
-        preloadedAiData={preloadedAiPurchase}
-        onPurchaseSuccess={() => {
-          loadPurchases(null);
-          loadPrerequisites();
-        }}
       />
 
       {/* Detail Modal */}
@@ -534,90 +488,6 @@ export const Purchases: React.FC = () => {
           </div>
         </Modal>
       )}
-
-      {/* AI Invoice Scan Modal */}
-      {isAiScanModalOpen && (
-        <AiInvoiceScanModal
-          isOpen={isAiScanModalOpen}
-          onClose={() => setIsAiScanModalOpen(false)}
-          suppliers={suppliers}
-          products={products}
-          onApplyToPurchase={handleApplyAiDataFromPage}
-          onPurchaseSaved={async () => {
-            setIsAiScanModalOpen(false);
-            await loadPurchases(null);
-            await loadPrerequisites();
-          }}
-        />
-      )}
-
-      {/* Undo Scanned AI Bill Modal */}
-      <Modal
-        isOpen={isUndoModalOpen}
-        onClose={() => setIsUndoModalOpen(false)}
-        title="Undo / Reverse Scanned AI Purchase (کل کا بل مکمل منسوخ کریں)"
-        size="lg"
-      >
-        <div className="space-y-4">
-          <div className="p-3.5 bg-amber-50 border border-amber-200 rounded-xl flex items-start gap-3">
-            <AlertTriangle className="w-5 h-5 text-amber-700 shrink-0 mt-0.5" />
-            <div className="text-xs text-amber-900 space-y-1">
-              <p className="font-bold">مکمل منسوخی کا طریقہ کار (Undo Procedure):</p>
-              <p>
-                نیچے دی گئی حالیہ خریداری انوائسز میں سے وہ انوائس منتخب کریں جسے آپ مکمل منسوخ کرنا چاہتے ہیں۔ منسوخ کرنے پر تمام کتابوں کا اسٹاک واپس اپنی پہلی مقدار پر چلا جائے گا، سپلائر کھاتہ ایڈجسٹ ہوگا اور FIFO بیچز ڈیلیٹ ہو جائیں گے۔
-              </p>
-            </div>
-          </div>
-
-          {purchases.length === 0 ? (
-            <p className="text-sm text-slate-500 text-center py-6">کوئی حالیہ خریداری کا ریکارڈ نہیں ملا۔</p>
-          ) : (
-            <div className="divide-y divide-slate-100 max-h-96 overflow-y-auto">
-              {purchases.slice(0, 10).map((p) => {
-                const totalUnits = p.items.reduce((s, it) => s + (Number(it.quantity) || 0), 0);
-                return (
-                  <div key={p.id} className="py-3 px-2 flex items-center justify-between hover:bg-slate-50 rounded-xl transition gap-3">
-                    <div className="space-y-0.5">
-                      <div className="flex items-center gap-2 flex-wrap">
-                        <span className="font-mono font-bold text-sm text-[#071F49]">#{p.purchaseInvoiceNo}</span>
-                        <span className="text-xs font-semibold text-slate-700">({p.supplierName})</span>
-                        <Badge size="sm" variant={p.paymentMethod === 'cash' ? 'success' : 'warning'}>
-                          {p.paymentMethod.replace('_', ' ').toUpperCase()}
-                        </Badge>
-                      </div>
-                      <div className="text-xs text-slate-500 flex items-center gap-3 flex-wrap">
-                        <span>تاریخ: {p.purchaseDate}</span>
-                        <span>•</span>
-                        <span>کتب: {totalUnits} units ({p.items.length} titles)</span>
-                        <span>•</span>
-                        <span className="font-bold text-slate-800">کل رقم: {formatCurrency(p.grandTotal)}</span>
-                      </div>
-                    </div>
-
-                    <Button
-                      variant="danger"
-                      size="sm"
-                      onClick={() => {
-                        setIsUndoModalOpen(false);
-                        setDeletingPurchase(p);
-                      }}
-                      leftIcon={<RotateCcw className="w-3.5 h-3.5" />}
-                    >
-                      Undo بل
-                    </Button>
-                  </div>
-                );
-              })}
-            </div>
-          )}
-
-          <div className="pt-3 border-t border-slate-100 flex justify-end">
-            <Button variant="outline" size="sm" onClick={() => setIsUndoModalOpen(false)}>
-              بند کریں (Close)
-            </Button>
-          </div>
-        </div>
-      </Modal>
     </div>
   );
 };

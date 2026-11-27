@@ -8,6 +8,7 @@ import type {
   ItemClassification,
 } from '../types/database';
 import { resolveEffectivePrice } from '../services/discountService';
+import { getBusinessTodayYMD } from '../utils/formatters';
 import {
   getOrCreateCheckoutSession,
   createCheckoutSession,
@@ -1271,11 +1272,9 @@ export const usePOSCart = (options: UsePOSCartOptions = {}) => {
     }
 
     const now = new Date();
-    const todayYY = String(now.getFullYear()).slice(-2);
-    const todayMM = String(now.getMonth() + 1).padStart(2, '0');
-    const todayDD = String(now.getDate()).padStart(2, '0');
-    const todayYYMMDD = `${todayYY}${todayMM}${todayDD}`;
-    const todayDateStr = now.toISOString().split('T')[0];
+    const todayDateStr = getBusinessTodayYMD(now);
+    const [yearStr, monthStr, dayStr] = todayDateStr.split('-');
+    const todayYYMMDD = `${yearStr.slice(-2)}${monthStr}${dayStr}`;
 
     let activeSession = session;
     const sessionMatch = activeSession.checkoutSessionId.match(/^(?:CS|SESS)-([0-9]{6})-/i);

@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback, useRef } from 'react';
 import {
   Search,
   FileText,
@@ -35,7 +35,7 @@ import type {
 import { A4InvoiceModal } from '../components/pos/A4InvoiceModal';
 import { WhatsAppMessageModal } from '../components/common/WhatsAppMessageModal';
 import { buildInvoiceWhatsAppMessage, buildSalesReturnWhatsAppMessage } from '../utils/whatsappTemplates';
-import { formatInvoiceDisplay, formatDateTime12 } from '../utils/formatters';
+import { formatInvoiceDisplay, formatInvoiceDisplayDateTime, parseSafeTimestamp } from '../utils/formatters';
 import { useAuth } from '../hooks/useAuth';
 
 export const SalesHistory: React.FC = () => {
@@ -45,7 +45,9 @@ export const SalesHistory: React.FC = () => {
   const [sales, setSales] = useState<SaleDocument[]>([]);
   const [isLoading, setIsLoading] = useState(false);
   const [hasMore, setHasMore] = useState(false);
-  const [nextCursor, setNextCursor] = useState<any>(null);
+  const cursorRef = useRef<any>(null);
+  const isLoadingRef = useRef<boolean>(false);
+  const sentinelRef = useRef<HTMLDivElement | null>(null);
 
   // Filters
   const [searchTerm, setSearchTerm] = useState('');
@@ -116,7 +118,10 @@ export const SalesHistory: React.FC = () => {
   };
 
   const loadSales = useCallback(async (isNew = false) => {
+    if (isLoadingRef.current) return;
+    isLoadingRef.current = true;
     setIsLoading(true);
+
     try {
       const filters: SalesHistoryFilters = {
         searchTerm: searchTerm.trim() || undefined,
@@ -126,14 +131,29 @@ export const SalesHistory: React.FC = () => {
         paymentStatus: paymentStatus !== 'all' ? paymentStatus : undefined,
       };
 
-      const res = await getSalesHistoryPaginated(
-        filters,
-        isNew ? null : nextCursor
-      );
+      const cursor = isNew ? null : cursorRef.current;
+      const res = await getSalesHistoryPaginated(filters, cursor);
 
-      setSales((prev) => (isNew ? res.sales : [...prev, ...res.sales]));
+      cursorRef.current = res.nextCursor;
       setHasMore(res.hasMore);
-      setNextCursor(res.nextCursor);
+
+      setSales((prev) => {
+        const map = new Map<string, SaleDocument>();
+        if (!isNew) {
+          prev.forEach((s) => map.set(s.id || s.invoiceNo, s));
+        }
+        res.sales.forEach((s) => map.set(s.id || s.invoiceNo, s));
+
+        const merged = Array.from(map.values());
+        // Stable descending sort: newest createdAt first; if same second, invoiceNo descending
+        merged.sort((a, b) => {
+          const tA = parseSafeTimestamp(a.createdAt);
+          const tB = parseSafeTimestamp(b.createdAt);
+          if (tB !== tA) return tB - tA;
+          return (b.invoiceNo || '').localeCompare(a.invoiceNo || '');
+        });
+        return merged;
+      });
 
       // Asynchronously fetch return summaries for all newly loaded invoices
       const invoiceNos = res.sales.map((s) => s.invoiceNo);
@@ -150,12 +170,29 @@ export const SalesHistory: React.FC = () => {
       console.error('Failed to load sales history:', err);
     } finally {
       setIsLoading(false);
+      isLoadingRef.current = false;
     }
-  }, [searchTerm, startDate, endDate, customerType, paymentStatus, nextCursor]);
+  }, [searchTerm, startDate, endDate, customerType, paymentStatus]);
 
   useEffect(() => {
     loadSales(true);
   }, [customerType, paymentStatus, startDate, endDate, loadSales]);
+
+  // Progressive infinite scroll: automatically loads older invoices as user scrolls near bottom
+  useEffect(() => {
+    if (!sentinelRef.current) return;
+    const observer = new IntersectionObserver(
+      (entries) => {
+        const first = entries[0];
+        if (first.isIntersecting && hasMore && !isLoadingRef.current) {
+          loadSales(false);
+        }
+      },
+      { rootMargin: '250px' }
+    );
+    observer.observe(sentinelRef.current);
+    return () => observer.disconnect();
+  }, [hasMore, loadSales]);
 
   const handleSearchSubmit = (e: React.FormEvent) => {
     e.preventDefault();
@@ -460,7 +497,7 @@ export const SalesHistory: React.FC = () => {
                         </div>
                       </td>
                       <td className="py-3 px-4 text-slate-600 font-medium">
-                        {formatDateTime12(sale.createdAt || sale.sessionCreatedAt || sale.saleDate)}
+                        {formatInvoiceDisplayDateTime(sale.saleDate, sale.createdAt || sale.sessionCreatedAt, sale.invoiceNo)}
                       </td>
                       <td className="py-3 px-4 font-semibold text-slate-900">
                         {sale.customerName}
@@ -598,16 +635,32 @@ export const SalesHistory: React.FC = () => {
           </table>
         </div>
 
-        {hasMore && (
+        {/* Progressive infinite scroll observer sentinel */}
+        <div ref={sentinelRef} className="h-2 w-full pointer-events-none" />
+
+        {/* Loading / Pagination footer */}
+        {isLoading && (
+          <div className="p-4 border-t border-slate-100 text-center bg-slate-50 flex items-center justify-center gap-2 text-xs font-semibold text-slate-600">
+            <RotateCcw className="w-4 h-4 animate-spin text-[#071F49]" />
+            <span>Loading older invoices...</span>
+          </div>
+        )}
+
+        {!isLoading && hasMore && (
           <div className="p-4 border-t border-slate-100 text-center bg-slate-50">
             <button
               type="button"
               onClick={() => loadSales(false)}
-              disabled={isLoading}
-              className="px-5 py-2 bg-white border border-slate-300 hover:bg-slate-100 text-slate-700 font-bold text-xs rounded-xl shadow-sm transition-all"
+              className="px-5 py-2 bg-white border border-slate-300 hover:bg-slate-100 text-slate-700 font-bold text-xs rounded-xl shadow-sm transition-all cursor-pointer"
             >
-              {isLoading ? 'Loading...' : 'Load Next 20 Invoices'}
+              Load More Invoices (Scroll or Click)
             </button>
+          </div>
+        )}
+
+        {!isLoading && !hasMore && sales.length > 0 && (
+          <div className="p-3.5 border-t border-slate-100 text-center bg-slate-50/80 text-[11px] font-medium text-slate-500">
+            ✓ All historical invoices loaded ({sales.length} invoices)
           </div>
         )}
       </div>
@@ -639,7 +692,7 @@ export const SalesHistory: React.FC = () => {
                 <div>
                   <span className="text-slate-500">Date & Time:</span>
                   <div className="font-semibold text-slate-800">
-                    {formatDateTime12(selectedSale.createdAt || selectedSale.sessionCreatedAt || selectedSale.saleDate)}
+                    {formatInvoiceDisplayDateTime(selectedSale.saleDate, selectedSale.createdAt || selectedSale.sessionCreatedAt, selectedSale.invoiceNo)}
                   </div>
                 </div>
                 <div>

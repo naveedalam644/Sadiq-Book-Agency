@@ -47,6 +47,7 @@ import { getActivePublishers } from '../services/publisherService';
 import { getActiveSeriesByPublisher } from '../services/seriesService';
 import { getCustomerDiscountsPaginated } from '../services/discountService';
 import { processSaleTransaction, calculateInvoiceDueDate } from '../services/saleService';
+import { getBusinessTodayYMD } from '../utils/formatters';
 import { CustomerSelectModal } from '../components/pos/CustomerSelectModal';
 import { A4InvoiceModal } from '../components/pos/A4InvoiceModal';
 import { AdminOverrideModal } from '../components/pos/AdminOverrideModal';
@@ -300,13 +301,13 @@ export const POS: React.FC = () => {
   const customerCreditDays = customer?.creditDays;
   const projectedDueDate = useMemo(() => {
     if (!customerCreditDays || customerCreditDays <= 0) return null;
-    const today = new Date().toISOString().split('T')[0];
+    const today = getBusinessTodayYMD();
     return calculateInvoiceDueDate(today, customerCreditDays);
   }, [customerCreditDays]);
 
   useEffect(() => {
     if (customer?.creditDays && customer.creditDays > 0) {
-      const today = new Date().toISOString().split('T')[0];
+      const today = getBusinessTodayYMD();
       setCustomDueDate(calculateInvoiceDueDate(today, customer.creditDays) || '');
     } else {
       setCustomDueDate('');
@@ -972,7 +973,7 @@ export const POS: React.FC = () => {
     // Optional payment due date validation for credit sales (not mandatory)
     const isCredit = balanceAddedToCredit > 0 || paymentMethod === 'credit';
     if (isCredit && customDueDate && customDueDate.trim()) {
-      const today = new Date().toISOString().split('T')[0];
+      const today = getBusinessTodayYMD();
       if (customDueDate < today) {
         setSubmissionError(`Payment due date (${customDueDate}) cannot precede today's date.`);
         return;
@@ -2354,7 +2355,7 @@ export const POS: React.FC = () => {
 
                     <input
                       type="date"
-                      min={new Date().toISOString().split('T')[0]}
+                      min={getBusinessTodayYMD()}
                       value={customDueDate}
                       onChange={(e) => setCustomDueDate(e.target.value)}
                       className="w-full bg-white border border-amber-300 rounded px-2 py-1 text-xs font-bold text-slate-900 focus:outline-none focus:ring-1 focus:ring-[#071F49] h-6"
@@ -2377,7 +2378,7 @@ export const POS: React.FC = () => {
 
                     <input
                       type="date"
-                      min={new Date().toISOString().split('T')[0]}
+                      min={getBusinessTodayYMD()}
                       value={customDueDate}
                       onChange={(e) => setCustomDueDate(e.target.value)}
                       className="w-full bg-white border border-amber-300 rounded px-2 py-1 text-xs font-bold text-slate-900 focus:outline-none focus:ring-1 focus:ring-[#071F49] h-6"

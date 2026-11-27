@@ -28,6 +28,7 @@ import type {
   CustomerType,
 } from '../types/database';
 import { logAuditEvent } from './auditService';
+import { getBusinessTodayYMD, parseSafeTimestamp } from '../utils/formatters';
 import { updateInventorySummaryDeltas } from './summaryService';
 import {
   restoreBatchesInTransaction,
@@ -102,10 +103,20 @@ export const getSalesHistoryPaginated = async (
       docs = docs.slice(0, pageSize);
     }
 
-    let sales: SaleDocument[] = docs.map((d) => ({
-      ...(d.data() as SaleDocument),
-      id: d.id,
-    }));
+    let sales: SaleDocument[] = docs.map((d) => {
+      const data = d.data() as any;
+      let normalizedCreatedAt = data.createdAt;
+      if (data.createdAt?.toDate) {
+        normalizedCreatedAt = data.createdAt.toDate().toISOString();
+      } else if (typeof data.createdAt !== 'string') {
+        normalizedCreatedAt = new Date(parseSafeTimestamp(data.createdAt)).toISOString();
+      }
+      return {
+        ...data,
+        id: d.id,
+        createdAt: normalizedCreatedAt,
+      };
+    });
 
     // Client-side text filter for fuzzy invoice search or customer name filter
     if (filters.searchTerm && filters.searchTerm.trim()) {
@@ -125,6 +136,14 @@ export const getSalesHistoryPaginated = async (
     if (filters.endDate) {
       sales = sales.filter((s) => s.saleDate <= filters.endDate!.split('T')[0] + '\uf8ff');
     }
+
+    // Deterministic descending sort: newest createdAt first; if identical timestamp, sort by invoiceNo descending
+    sales.sort((a, b) => {
+      const tA = parseSafeTimestamp(a.createdAt);
+      const tB = parseSafeTimestamp(b.createdAt);
+      if (tB !== tA) return tB - tA;
+      return (b.invoiceNo || '').localeCompare(a.invoiceNo || '');
+    });
 
     const nextCursor = hasMore ? docs[docs.length - 1] : null;
 
@@ -294,11 +313,13 @@ export const processSaleReturnTransaction = async (
     }
   }
 
-  const returnDate = (input.returnDate || new Date().toISOString().split('T')[0]).split('T')[0];
+  const returnDate = (input.returnDate || getBusinessTodayYMD()).split('T')[0];
   const dateObj = new Date();
-  const yy = String(dateObj.getFullYear()).slice(-2);
-  const mm = String(dateObj.getMonth() + 1).padStart(2, '0');
-  const dd = String(dateObj.getDate()).padStart(2, '0');
+  const ymd = getBusinessTodayYMD(dateObj);
+  const [yStr, mStr, dStr] = ymd.split('-');
+  const yy = yStr.slice(-2);
+  const mm = mStr;
+  const dd = dStr;
   const randomHex = input.idempotencyKey || Math.random().toString(16).slice(2, 8).toUpperCase();
   const returnNo = `RET-${yy}${mm}${dd}-${randomHex}`;
 

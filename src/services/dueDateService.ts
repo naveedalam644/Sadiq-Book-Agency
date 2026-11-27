@@ -19,6 +19,7 @@ import type {
 } from '../types/database';
 import { logAuditEvent } from './auditService';
 import { invalidateReceivablesCache } from './financialReportService';
+import { getBusinessTodayYMD, getInvoiceBusinessDate } from '../utils/formatters';
 
 /**
  * Standard rounding helper to guarantee 2 decimal places.
@@ -109,7 +110,7 @@ export function getInvoiceDueStatus(
   }
 
   // 3. Date comparison in UTC calendar days
-  const baseDate = asOfDate ? asOfDate.split('T')[0] : new Date().toISOString().split('T')[0];
+  const baseDate = asOfDate ? asOfDate.split('T')[0] : getBusinessTodayYMD();
   const [tY, tM, tD] = baseDate.split('-').map(Number);
   const [dY, dM, dD] = params.dueDate.split('T')[0].split('-').map(Number);
 
@@ -294,7 +295,7 @@ export interface CustomerInvoiceFifoItem {
  */
 export function allocateCustomerInvoicesFifo(
   sales: SaleDocument[],
-  _ledgerEntries: CustomerLedgerDocument[],
+  ledgerEntries: CustomerLedgerDocument[] = [],
   customerBalance: number,
   asOfDate?: string
 ): CustomerInvoiceFifoItem[] {
@@ -303,41 +304,97 @@ export function allocateCustomerInvoicesFifo(
     (s) => s.balanceAddedToCredit > 0 || s.paymentMethod === 'credit'
   );
 
-  // Sort sales chronologically: oldest first (saleDate ascending, then invoiceNo ascending)
+  // Sort sales chronologically: oldest first (using true business date from invoiceNo / saleDate)
   creditSales.sort((a, b) => {
-    const dateComp = (a.saleDate || a.createdAt).localeCompare(b.saleDate || b.createdAt);
+    const dateA = getInvoiceBusinessDate(a);
+    const dateB = getInvoiceBusinessDate(b);
+    const dateComp = dateA.localeCompare(dateB);
     if (dateComp !== 0) return dateComp;
     return a.invoiceNo.localeCompare(b.invoiceNo);
   });
 
-  // Calculate total credit recovery payments from ledger (payments received, returns credited, adjustments)
-  // Total original debt booked on credit sales:
-  const totalDebtBooked = creditSales.reduce((sum, s) => {
-    const debt = s.balanceAddedToCredit > 0 ? s.balanceAddedToCredit : s.grandTotal;
-    return roundMoney(sum + debt);
-  }, 0);
+  // 1. Identify returns and specific payments from double-entry ledger records
+  const returnCreditsMap = new Map<string, number>();
+  const specificInvoicePaymentMap = new Map<string, number>();
+  let generalPaymentsPool = 0;
 
-  // Remaining debt according to authoritative customer balance
-  const activeDebt = Math.max(0, roundMoney(customerBalance));
+  for (const entry of (ledgerEntries || [])) {
+    const amount = Number(entry.amount) || 0;
+    if (amount <= 0) continue;
 
-  // Total payments applied to these credit sales = totalDebtBooked - activeDebt
-  let availablePayments = Math.max(0, roundMoney(totalDebtBooked - activeDebt));
+    // Credit entries in customerLedger represent payments received or credit returns
+    if (entry.entryType === 'credit') {
+      if (entry.referenceInvoiceNo) {
+        // Can be a return credit note or an invoice-specific payment
+        const isReturn = entry.description && entry.description.toLowerCase().includes('return');
+        if (isReturn) {
+          const cur = returnCreditsMap.get(entry.referenceInvoiceNo) || 0;
+          returnCreditsMap.set(entry.referenceInvoiceNo, roundMoney(cur + amount));
+        } else {
+          const cur = specificInvoicePaymentMap.get(entry.referenceInvoiceNo) || 0;
+          specificInvoicePaymentMap.set(entry.referenceInvoiceNo, roundMoney(cur + amount));
+        }
+      } else {
+        generalPaymentsPool = roundMoney(generalPaymentsPool + amount);
+      }
+    }
+  }
+
+  // 2. Compatibility fallback: If ledgerEntries were completely omitted,
+  // allow positive difference between total debt and active customer balance
+  if ((!ledgerEntries || ledgerEntries.length === 0) && customerBalance !== undefined && customerBalance >= 0) {
+    const totalDebtBooked = creditSales.reduce((sum, s) => {
+      const debt = s.balanceAddedToCredit > 0 ? s.balanceAddedToCredit : s.grandTotal;
+      return roundMoney(sum + debt);
+    }, 0);
+    const activeDebt = Math.max(0, roundMoney(customerBalance));
+    generalPaymentsPool = Math.max(0, roundMoney(totalDebtBooked - activeDebt));
+  }
 
   const items: CustomerInvoiceFifoItem[] = [];
 
   for (const sale of creditSales) {
-    const originalCredit = sale.balanceAddedToCredit > 0 ? sale.balanceAddedToCredit : sale.grandTotal;
-    const alloc = Math.min(originalCredit, availablePayments);
-    const remaining = roundMoney(originalCredit - alloc);
+    const effectiveSaleDate = getInvoiceBusinessDate(sale);
+    const isFullReturn = sale.returnStatus === 'full' || (sale as any).isFullReturn === true;
+    const originalCredit = sale.balanceAddedToCredit > 0
+      ? sale.balanceAddedToCredit
+      : Math.max(0, roundMoney(sale.grandTotal - (sale.paymentApplied || 0)));
 
-    availablePayments = roundMoney(availablePayments - alloc);
+    if (isFullReturn) {
+      items.push({
+        sale,
+        originalCredit,
+        allocatedPayments: originalCredit,
+        remainingBalance: 0,
+        dueStatus: 'paid',
+        daysOverdue: 0,
+        daysUntilDue: 0,
+        statusLabel: 'Full Return',
+        badgeColor: 'bg-rose-100 text-rose-800 border-rose-200',
+      });
+      continue;
+    }
+
+    const returnCredit = returnCreditsMap.get(sale.invoiceNo) || (sale.totalReturnedAmount || 0);
+    const specificPayment = specificInvoicePaymentMap.get(sale.invoiceNo) || 0;
+
+    let netRemainingDebt = Math.max(0, roundMoney(originalCredit - returnCredit - specificPayment));
+    let allocatedTotal = roundMoney(specificPayment + returnCredit);
+
+    // If general unallocated customer payments exist in ledger, allocate oldest first via FIFO
+    if (netRemainingDebt > 0 && generalPaymentsPool > 0) {
+      const allocFromPool = Math.min(netRemainingDebt, generalPaymentsPool);
+      allocatedTotal = roundMoney(allocatedTotal + allocFromPool);
+      netRemainingDebt = roundMoney(netRemainingDebt - allocFromPool);
+      generalPaymentsPool = roundMoney(generalPaymentsPool - allocFromPool);
+    }
 
     const dueInfo = getInvoiceDueStatus(
       {
-        saleDate: sale.saleDate || sale.createdAt,
+        saleDate: effectiveSaleDate,
         dueDate: sale.dueDate,
         grandTotal: sale.grandTotal,
-        remainingBalance: remaining,
+        remainingBalance: netRemainingDebt,
       },
       asOfDate
     );
@@ -345,8 +402,8 @@ export function allocateCustomerInvoicesFifo(
     items.push({
       sale,
       originalCredit,
-      allocatedPayments: alloc,
-      remainingBalance: remaining,
+      allocatedPayments: allocatedTotal,
+      remainingBalance: netRemainingDebt,
       dueStatus: dueInfo.status,
       daysOverdue: dueInfo.daysOverdue,
       daysUntilDue: dueInfo.daysUntilDue,
@@ -419,7 +476,7 @@ export interface OverdueReceivablesSummary {
 export async function getOverdueReceivablesSummary(
   asOfDate?: string
 ): Promise<OverdueReceivablesSummary> {
-  const baseDate = asOfDate || new Date().toISOString().split('T')[0];
+  const baseDate = asOfDate || getBusinessTodayYMD();
 
   if (!db) {
     return {

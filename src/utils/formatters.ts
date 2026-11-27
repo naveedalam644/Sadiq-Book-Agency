@@ -13,11 +13,84 @@ export const formatNumber = (num: number): string => {
   return (num || 0).toLocaleString('en-US');
 };
 
+export const BUSINESS_TIMEZONE = 'Asia/Karachi';
+
+/**
+ * Safely extracts a numeric millisecond timestamp from various timestamp types
+ * (Firestore Timestamp, ISO 8601 string, or number).
+ */
+export const parseSafeTimestamp = (val: any): number => {
+  if (!val) return 0;
+  if (typeof val.toMillis === 'function') return val.toMillis();
+  if (typeof val.toDate === 'function') return val.toDate().getTime();
+  if (typeof val.seconds === 'number') {
+    return val.seconds * 1000 + Math.floor((val.nanoseconds || 0) / 1000000);
+  }
+  if (typeof val === 'number') return val;
+  if (typeof val === 'string') {
+    const parsed = Date.parse(val);
+    return isNaN(parsed) ? 0 : parsed;
+  }
+  return 0;
+};
+
+/**
+ * Returns today's business date formatted as YYYY-MM-DD in the business timezone (Asia/Karachi).
+ */
+export const getBusinessTodayYMD = (refDate: Date = new Date()): string => {
+  const formatter = new Intl.DateTimeFormat('en-CA', {
+    timeZone: BUSINESS_TIMEZONE,
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  });
+  return formatter.format(refDate);
+};
+
+/**
+ * Extracts canonical business date (YYYY-MM-DD) for an invoice.
+ * Prioritizes the deterministic, collision-resistant date prefix embedded in invoice numbers
+ * (e.g. INV-20261126-0003 -> "2026-11-26") before falling back to saleDate or createdAt in Asia/Karachi.
+ */
+export const getInvoiceBusinessDate = (sale?: { invoiceNo?: string; saleDate?: string; createdAt?: string }): string => {
+  if (!sale) return getBusinessTodayYMD();
+  if (sale.invoiceNo) {
+    const match = sale.invoiceNo.match(/^INV-(\d{4})(\d{2})(\d{2})-/i);
+    if (match) {
+      return `${match[1]}-${match[2]}-${match[3]}`;
+    }
+  }
+  if (sale.saleDate) {
+    return sale.saleDate.split('T')[0];
+  }
+  if (sale.createdAt) {
+    const date = new Date(sale.createdAt);
+    if (!isNaN(date.getTime())) {
+      return getBusinessTodayYMD(date);
+    }
+    return sale.createdAt.split('T')[0];
+  }
+  return getBusinessTodayYMD();
+};
+
 export const formatDate = (isoString?: string): string => {
   if (!isoString) return '—';
+  // If it's a date-only string YYYY-MM-DD, parse year, month, day explicitly
+  // and construct UTC noon to guarantee zero day-shift regardless of browser timezone
+  if (/^\d{4}-\d{2}-\d{2}$/.test(isoString)) {
+    const [year, month, day] = isoString.split('-').map(Number);
+    const date = new Date(Date.UTC(year, month - 1, day, 12, 0, 0));
+    return new Intl.DateTimeFormat('en-GB', {
+      timeZone: BUSINESS_TIMEZONE,
+      day: '2-digit',
+      month: 'short',
+      year: 'numeric',
+    }).format(date);
+  }
   const date = new Date(isoString);
   if (isNaN(date.getTime())) return isoString;
   return new Intl.DateTimeFormat('en-GB', {
+    timeZone: BUSINESS_TIMEZONE,
     day: '2-digit',
     month: 'short',
     year: 'numeric',
@@ -29,6 +102,7 @@ export const formatDateTime = (isoString?: string): string => {
   const date = new Date(isoString);
   if (isNaN(date.getTime())) return isoString;
   return new Intl.DateTimeFormat('en-GB', {
+    timeZone: BUSINESS_TIMEZONE,
     day: '2-digit',
     month: 'short',
     year: 'numeric',
@@ -38,22 +112,24 @@ export const formatDateTime = (isoString?: string): string => {
 };
 
 /**
- * Formats a timestamp into 12-hour format with AM/PM (e.g. "12 Nov 2026, 09:16 AM")
+ * Formats a timestamp into 12-hour format with AM/PM in Asia/Karachi (e.g. "12 Nov 2026, 09:16 AM")
  */
 export const formatDateTime12 = (isoString?: string): string => {
   if (!isoString) return '—';
+  const hasTime = isoString.includes('T') || isoString.includes(':');
+  if (!hasTime) return formatDate(isoString);
+
   const date = new Date(isoString);
   if (isNaN(date.getTime())) return isoString;
   const datePart = new Intl.DateTimeFormat('en-GB', {
+    timeZone: BUSINESS_TIMEZONE,
     day: '2-digit',
     month: 'short',
     year: 'numeric',
   }).format(date);
 
-  const hasTime = isoString.includes('T') || isoString.includes(':');
-  if (!hasTime) return datePart;
-
   const timePart = new Intl.DateTimeFormat('en-US', {
+    timeZone: BUSINESS_TIMEZONE,
     hour: '2-digit',
     minute: '2-digit',
     hour12: true,
@@ -63,13 +139,14 @@ export const formatDateTime12 = (isoString?: string): string => {
 };
 
 /**
- * Formats just the 12-hour time string with AM/PM (e.g. "09:16 AM")
+ * Formats just the 12-hour time string with AM/PM in Asia/Karachi (e.g. "09:16 AM")
  */
 export const formatTime12 = (isoString?: string): string => {
   if (!isoString) return '';
   const date = new Date(isoString);
   if (isNaN(date.getTime())) return '';
   return new Intl.DateTimeFormat('en-US', {
+    timeZone: BUSINESS_TIMEZONE,
     hour: '2-digit',
     minute: '2-digit',
     hour12: true,
@@ -77,14 +154,23 @@ export const formatTime12 = (isoString?: string): string => {
 };
 
 /**
- * Helper to display invoice date and creation time together in 12-hour format
+ * Helper to display invoice date and creation time together in 12-hour format.
+ * Prioritizes the true business date (from invoiceNo pattern or saleDate),
+ * and combines with the creation time in Asia/Karachi.
  */
-export const formatInvoiceDisplayDateTime = (saleDate?: string, createdAt?: string): string => {
+export const formatInvoiceDisplayDateTime = (
+  saleDate?: string,
+  createdAt?: string,
+  invoiceNo?: string
+): string => {
+  const businessDateStr = getInvoiceBusinessDate({ invoiceNo, saleDate, createdAt });
+  const formattedDate = formatDate(businessDateStr);
+
   if (createdAt && (createdAt.includes('T') || createdAt.includes(':'))) {
-    const formatted = formatDateTime12(createdAt);
-    if (formatted && formatted !== '—') return formatted;
+    const timeStr = formatTime12(createdAt);
+    if (timeStr) return `${formattedDate}, ${timeStr}`;
   }
-  return formatDate(saleDate);
+  return formattedDate;
 };
 
 export const getGreetingByTime = (): string => {

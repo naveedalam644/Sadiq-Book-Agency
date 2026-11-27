@@ -15,14 +15,12 @@ import {
   Maximize2,
   Minimize2,
   GraduationCap,
-  Sparkles,
 } from 'lucide-react';
 import { Modal } from '../common/Modal';
 import { Input } from '../common/Input';
 import { Select } from '../common/Select';
 import { Button } from '../common/Button';
 import { ProductFormModal } from '../inventory/ProductFormModal';
-import { AiInvoiceScanModal, type AppliedAiPurchaseData } from './AiInvoiceScanModal';
 import { createProduct, type CreateProductInput } from '../../services/productService';
 import { getCategories } from '../../services/categoryService';
 import { useAuth } from '../../hooks/useAuth';
@@ -64,8 +62,6 @@ export interface PurchaseFormModalProps {
   products: ProductDocument[];
   isLoading?: boolean;
   initialData?: PurchaseDocument | null;
-  preloadedAiData?: AppliedAiPurchaseData | null;
-  onPurchaseSuccess?: () => void;
 }
 
 const getInitialDate = () => new Date().toISOString().split('T')[0];
@@ -80,14 +76,9 @@ export const PurchaseFormModal: React.FC<PurchaseFormModalProps> = ({
   products,
   isLoading = false,
   initialData = null,
-  preloadedAiData = null,
-  onPurchaseSuccess,
 }) => {
   const { currentUser } = useAuth();
   const { success: toastSuccess, error: toastError } = useToast();
-
-  // AI Invoice Scanner Modal State
-  const [isAiScanOpen, setIsAiScanOpen] = useState(false);
 
   // Invoice Header
   const [supplierId, setSupplierId] = useState('');
@@ -215,7 +206,7 @@ export const PurchaseFormModal: React.FC<PurchaseFormModalProps> = ({
           totalCost: it.totalCost,
         }))
       );
-    } else if (!preloadedAiData) {
+    } else {
       setSupplierId(suppliers.length > 0 ? suppliers[0].id : '');
       setPurchaseInvoiceNo(generateInitialInvoiceNo());
       setPurchaseDate(getInitialDate());
@@ -239,34 +230,6 @@ export const PurchaseFormModal: React.FC<PurchaseFormModalProps> = ({
     setIsResultsCollapsed(false);
     setInputQuantities({});
   }, [isOpen, initialData]);
-
-  // Pre-load data from AI Bill Scanner if opened with preloaded data
-  useEffect(() => {
-    if (isOpen && preloadedAiData) {
-      if (preloadedAiData.supplierId) {
-        setSupplierId(preloadedAiData.supplierId);
-      }
-      if (preloadedAiData.purchaseInvoiceNo) {
-        setPurchaseInvoiceNo(preloadedAiData.purchaseInvoiceNo);
-      }
-      if (preloadedAiData.purchaseDate) {
-        setPurchaseDate(preloadedAiData.purchaseDate);
-      }
-      if (preloadedAiData.items.length > 0) {
-        setItems(
-          preloadedAiData.items.map((it) => ({
-            productId: it.productId,
-            productName: it.productName,
-            quantity: it.quantity,
-            mrp: it.mrp,
-            publisherDiscountPercent: it.publisherDiscountPercent,
-            unitCost: it.unitCost,
-            totalCost: it.totalCost,
-          }))
-        );
-      }
-    }
-  }, [isOpen, preloadedAiData]);
 
   // Ensure default supplier is selected when suppliers load in Create mode
   useEffect(() => {
@@ -462,32 +425,6 @@ export const PurchaseFormModal: React.FC<PurchaseFormModalProps> = ({
     }
   };
 
-  const handleApplyAiData = (data: AppliedAiPurchaseData) => {
-    if (data.supplierId) {
-      setSupplierId(data.supplierId);
-    }
-    if (data.purchaseInvoiceNo) {
-      setPurchaseInvoiceNo(data.purchaseInvoiceNo);
-    }
-    if (data.purchaseDate) {
-      setPurchaseDate(data.purchaseDate);
-    }
-    if (data.items.length > 0) {
-      setItems(
-        data.items.map((it) => ({
-          productId: it.productId,
-          productName: it.productName,
-          quantity: it.quantity,
-          mrp: it.mrp,
-          publisherDiscountPercent: it.publisherDiscountPercent,
-          unitCost: it.unitCost,
-          totalCost: it.totalCost,
-        }))
-      );
-    }
-    setIsAiScanOpen(false);
-  };
-
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setFormError(null);
@@ -667,16 +604,6 @@ export const PurchaseFormModal: React.FC<PurchaseFormModalProps> = ({
             </div>
 
             <div className="flex items-center gap-2">
-              <button
-                type="button"
-                onClick={() => setIsAiScanOpen(true)}
-                className="px-3 py-1 bg-[#F5B51B] hover:bg-[#E5A812] text-[#071F49] text-xs font-black rounded-lg shadow-sm transition flex items-center gap-1.5 cursor-pointer border border-[#071F49]/20 shrink-0"
-                title="Scan publisher invoice / bill photo with AI"
-              >
-                <Sparkles className="w-3.5 h-3.5" />
-                <span>AI Bill Scanner</span>
-              </button>
-
               <button
                 type="button"
                 onClick={() => setIsAddProductModalOpen(true)}
@@ -1434,20 +1361,6 @@ export const PurchaseFormModal: React.FC<PurchaseFormModalProps> = ({
         />
       )}
 
-      {isAiScanOpen && (
-        <AiInvoiceScanModal
-          isOpen={isAiScanOpen}
-          onClose={() => setIsAiScanOpen(false)}
-          suppliers={suppliers}
-          products={availableProducts}
-          onApplyToPurchase={handleApplyAiData}
-          onPurchaseSaved={() => {
-            setIsAiScanOpen(false);
-            onPurchaseSuccess?.();
-            onClose();
-          }}
-        />
-      )}
     </Modal>
   );
 };

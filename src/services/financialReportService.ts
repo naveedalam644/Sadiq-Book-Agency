@@ -28,6 +28,7 @@ import {
   type DocumentData,
 } from 'firebase/firestore';
 import { db } from '../config/firebase';
+import { getBusinessTodayYMD } from '../utils/formatters';
 import type {
   SaleDocument,
   SaleReturnDocument,
@@ -1881,7 +1882,7 @@ export const calculateCustomerReceivablesMetrics = (
 
 export const getCustomerReceivablesReport = async (
   filters: CustomerReceivablesFilters = {},
-  asOfDate = new Date().toISOString().split('T')[0],
+  asOfDate = getBusinessTodayYMD(),
   forceRefresh = false
 ): Promise<CustomerReceivablesResult> => {
   const cacheKey = JSON.stringify({ filters, asOfDate });
@@ -2159,7 +2160,7 @@ export const calculateSupplierPayablesMetrics = (
 
 export const getSupplierPayablesReport = async (
   filters: SupplierPayablesFilters = {},
-  asOfDate = new Date().toISOString().split('T')[0],
+  asOfDate = getBusinessTodayYMD(),
   forceRefresh = false
 ): Promise<SupplierPayablesResult> => {
   const cacheKey = JSON.stringify({ filters, asOfDate });

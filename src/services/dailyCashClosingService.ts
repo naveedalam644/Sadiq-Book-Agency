@@ -7,6 +7,7 @@ import {
 } from 'firebase/firestore';
 import { db } from '../config/firebase';
 import type { PaymentDocument, ExpenseDocument } from '../types/database';
+import { getBusinessTodayYMD } from '../utils/formatters';
 
 export interface DailyCashReconciliation {
   date: string; // YYYY-MM-DD
@@ -259,7 +260,7 @@ export const reconcileCashDrawerRecords = (
   const refDate =
     paymentRecords[0]?.paymentDate ||
     expenses[0]?.expenseDate ||
-    new Date().toISOString().split('T')[0];
+    getBusinessTodayYMD();
 
   return {
     date: refDate,

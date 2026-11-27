@@ -18,6 +18,7 @@ import type {
   SaleDocument,
   SaleItem,
   ProductDocument,
+  ItemClassification,
   CustomerDocument,
   CustomerDiscountDocument,
   CustomerLedgerDocument,
@@ -32,6 +33,7 @@ import { logAuditEvent } from './auditService';
 import { updateInventorySummaryDeltas } from './summaryService';
 import { calculateInvoiceDueDate } from './dueDateService';
 import { syncCustomerPortal } from './customerPortalService';
+import { getBusinessTodayYMD } from '../utils/formatters';
 import {
   getActiveBatchesForProducts,
   depleteFifoBatchesInTransaction,
@@ -170,9 +172,11 @@ export const createCheckoutSession = (
 
   const now = new Date();
   const sessionCreatedAt = now.toISOString();
-  const yy = String(now.getFullYear()).slice(-2);
-  const mm = String(now.getMonth() + 1).padStart(2, '0');
-  const dd = String(now.getDate()).padStart(2, '0');
+  const ymd = getBusinessTodayYMD(now);
+  const [yearStr, monthStr, dayStr] = ymd.split('-');
+  const yy = yearStr.slice(-2);
+  const mm = monthStr;
+  const dd = dayStr;
 
   let randomHex = '';
   if (typeof crypto !== 'undefined' && crypto.randomUUID) {
@@ -335,9 +339,11 @@ export const generateInvoiceNumber = (
   let cleanTerm: string;
 
   if (date) {
-    yy = String(date.getFullYear()).slice(-2);
-    mm = String(date.getMonth() + 1).padStart(2, '0');
-    dd = String(date.getDate()).padStart(2, '0');
+    const ymd = getBusinessTodayYMD(date);
+    const [yearStr, monthStr, dayStr] = ymd.split('-');
+    yy = yearStr.slice(-2);
+    mm = monthStr;
+    dd = dayStr;
     cleanTerm = (terminalId || (sessionPatternMatch ? sessionPatternMatch[2] : 'T1')).replace(/[^A-Za-z0-9]/g, '').slice(0, 3).toUpperCase() || 'T1';
   } else if (sessionPatternMatch) {
     // Immutable mapping locked into checkoutSessionId identity
@@ -348,10 +354,11 @@ export const generateInvoiceNumber = (
     cleanTerm = sessionPatternMatch[2].toUpperCase();
   } else {
     // Fallback for non-prefixed session identifiers
-    const d = new Date();
-    yy = String(d.getFullYear()).slice(-2);
-    mm = String(d.getMonth() + 1).padStart(2, '0');
-    dd = String(d.getDate()).padStart(2, '0');
+    const ymd = getBusinessTodayYMD();
+    const [yearStr, monthStr, dayStr] = ymd.split('-');
+    yy = yearStr.slice(-2);
+    mm = monthStr;
+    dd = dayStr;
     cleanTerm = (terminalId || 'T1').replace(/[^A-Za-z0-9]/g, '').slice(0, 3).toUpperCase() || 'T1';
   }
 
@@ -446,9 +453,10 @@ export const processSaleTransaction = async (
   }
 
   const now = new Date().toISOString();
-  const todayDateStr = now.split('T')[0];
+  const todayDateStr = getBusinessTodayYMD();
   const saleDateStr = input.saleDate || todayDateStr;
-  const effectiveInvoiceDate = new Date(saleDateStr);
+  const [sY, sM, sD] = saleDateStr.split('-').map(Number);
+  const effectiveInvoiceDate = new Date(Date.UTC(sY, sM - 1, sD, 12, 0, 0));
 
   // Extract unique products upfront for concurrent pre-fetching
   const uniqueProductIds = Array.from(new Set(input.items.map((item) => item.productId).filter(Boolean)));
@@ -1236,6 +1244,317 @@ export const getSalesPaginated = async (
     console.error('Error fetching paginated sales:', err);
     return { sales: [], lastDoc: null, hasMore: false };
   }
+};
+
+export interface UpdateSaleInvoiceItemInput {
+  productId: string;
+  productName: string;
+  sku: string;
+  quantity: number;
+  unitPrice: number;
+  originalPrice?: number;
+  publisherDiscountPercent?: number;
+  lineDiscount?: number;
+  totalPrice: number;
+  classification?: ItemClassification;
+  isDiscountEligible?: boolean;
+}
+
+export interface UpdateSaleInvoiceParams {
+  saleId: string;
+  invoiceNo: string;
+  customerId: string;
+  items: UpdateSaleInvoiceItemInput[];
+  subtotal: number;
+  totalDiscount: number;
+  grandTotal: number;
+  subAccountId?: string;
+  subAccountName?: string;
+  dueDate?: string;
+  notes?: string;
+  userId?: string;
+  userEmail?: string;
+}
+
+/**
+ * Authoritatively updates an existing sale invoice's items, quantities, pricing, discount,
+ * and sub-shop assignment in an atomic Firestore transaction.
+ *
+ * Guarantees:
+ * 1. Synchronously validates physical inventory stock availability before allowing quantity increases.
+ * 2. Decrements/increments product currentStock with 100% mathematical precision.
+ * 3. Records auditable stock movements with reason 'sale_edit' and invoice reference.
+ * 4. Recalculates line totals, subtotal, and grand total.
+ * 5. Updates customer Khata balance by the exact net difference (deltaTotal).
+ * 6. Synchronizes customer ledger debit record (LEDGER_{invoiceNo}) without duplicating ledger rows.
+ * 7. Enforces financial safety: prevents reducing invoice total below payments already recorded.
+ * 8. Appends an immutable audit record to sale.editHistory.
+ */
+export const updateSaleInvoiceTransaction = async (
+  params: UpdateSaleInvoiceParams
+): Promise<SaleDocument> => {
+  if (!db) throw new Error('Firestore is not initialized');
+
+  const {
+    saleId,
+    invoiceNo,
+    customerId,
+    items,
+    subtotal,
+    totalDiscount,
+    grandTotal,
+    subAccountId,
+    subAccountName,
+    dueDate,
+    notes,
+    userId = 'system',
+    userEmail = 'admin@sadiqbookagency.com',
+  } = params;
+
+  if (!items || items.length === 0) {
+    throw new Error('An invoice must contain at least one product item.');
+  }
+
+  const cleanInvoiceNo = invoiceNo.trim();
+  const cleanSaleId = (saleId || invoiceNo).trim();
+  const now = new Date().toISOString();
+
+  // Execute in atomic Firestore transaction
+  const resultSale = await runTransaction(db, async (transaction) => {
+    const saleRef = doc(db, 'sales', cleanSaleId);
+    const saleSnap = await transaction.get(saleRef);
+    if (!saleSnap.exists()) {
+      throw new Error(`Invoice #${cleanInvoiceNo} not found.`);
+    }
+    const oldSale = saleSnap.data() as SaleDocument;
+
+    if (oldSale.returnStatus === 'full') {
+      throw new Error(`Invoice #${cleanInvoiceNo} has already been fully returned and cannot be modified.`);
+    }
+
+    // 1. Fetch Customer Document
+    const targetCustId = customerId || oldSale.customerId || '';
+    if (!targetCustId) {
+      throw new Error(`Customer ID is required to update invoice #${cleanInvoiceNo}.`);
+    }
+    const custRef = doc(db, 'customers', targetCustId);
+    const custSnap = await transaction.get(custRef);
+    if (!custSnap.exists()) {
+      throw new Error(`Customer record for invoice #${cleanInvoiceNo} not found.`);
+    }
+    const customer = custSnap.data() as CustomerDocument;
+
+    // 2. Payments Already Recorded Safety Check
+    const initialPaymentApplied = oldSale.paymentApplied || 0;
+    if (grandTotal < initialPaymentApplied) {
+      throw new Error(
+        `The updated invoice total (PKR ${grandTotal.toFixed(2)}) cannot be less than the cash payment already received on this invoice (PKR ${initialPaymentApplied.toFixed(2)}). To refund money, please process a formal sales return.`
+      );
+    }
+
+    // 3. Compute Product Quantity Deltas
+    const productDeltaMap = new Map<string, { delta: number; oldItem?: SaleItem; newItem?: UpdateSaleInvoiceItemInput }>();
+
+    // Add old quantities (negative delta)
+    for (const oldItem of oldSale.items) {
+      const cur = productDeltaMap.get(oldItem.productId) || { delta: 0 };
+      cur.delta -= oldItem.quantity;
+      cur.oldItem = oldItem;
+      productDeltaMap.set(oldItem.productId, cur);
+    }
+
+    // Add new quantities (positive delta)
+    for (const newItem of items) {
+      if (newItem.quantity <= 0) {
+        throw new Error(`Item "${newItem.productName}" must have a quantity greater than zero.`);
+      }
+      if (newItem.unitPrice < 0) {
+        throw new Error(`Item "${newItem.productName}" cannot have a negative unit price.`);
+      }
+      const cur = productDeltaMap.get(newItem.productId) || { delta: 0 };
+      cur.delta += newItem.quantity;
+      cur.newItem = newItem;
+      productDeltaMap.set(newItem.productId, cur);
+    }
+
+    // 4. Verify Stock & Update Products
+    for (const [prodId, data] of productDeltaMap.entries()) {
+      const deltaQty = data.delta;
+      if (deltaQty === 0) continue;
+
+      const prodRef = doc(db, 'products', prodId);
+      const prodSnap = await transaction.get(prodRef);
+      if (!prodSnap.exists()) {
+        throw new Error(`Product with ID "${prodId}" not found in catalog.`);
+      }
+      const prod = prodSnap.data() as ProductDocument;
+
+      // If deltaQty > 0, more stock was sold, check physical stock availability
+      if (deltaQty > 0 && prod.currentStock < deltaQty) {
+        throw new Error(
+          `Insufficient stock for "${prod.title}". Additional required: ${deltaQty}, Available in store: ${prod.currentStock}.`
+        );
+      }
+
+      const newStock = prod.currentStock - deltaQty;
+      const isLowStock = newStock <= prod.lowStockThreshold;
+
+      transaction.update(prodRef, {
+        currentStock: newStock,
+        isLowStock,
+        updatedAt: now,
+      });
+
+      // Record Stock Movement
+      const moveRef = doc(collection(db, 'stockMovements'));
+      const movement: StockMovementDocument = {
+        id: moveRef.id,
+        productId: prodId,
+        productName: prod.title,
+        movementType: deltaQty > 0 ? 'out' : 'in',
+        quantity: Math.abs(deltaQty),
+        previousStock: prod.currentStock,
+        newStock,
+        reason: 'sale_edit',
+        referenceDocId: cleanInvoiceNo,
+        recordedByUserId: userId,
+        createdAt: now,
+      };
+      transaction.set(moveRef, movement);
+    }
+
+    // 5. Update Customer Current Balance
+    const deltaGrandTotal = grandTotal - oldSale.grandTotal;
+    const oldBalance = customer.currentBalance || 0;
+    const newCustomerBalance = Math.round((oldBalance + deltaGrandTotal) * 100) / 100;
+
+    transaction.update(custRef, {
+      currentBalance: newCustomerBalance,
+      updatedAt: now,
+    });
+
+    // 6. Update Customer Ledger Entry (LEDGER_{invoiceNo})
+    const ledgerId = `LEDGER_${cleanInvoiceNo}`;
+    const ledgerRef = doc(db, 'customerLedger', ledgerId);
+    const ledgerSnap = await transaction.get(ledgerRef);
+    if (ledgerSnap.exists()) {
+      const curLedger = ledgerSnap.data() as CustomerLedgerDocument;
+      const ledgerUpdate: Record<string, any> = {
+        amount: grandTotal,
+        runningBalance: Math.round(((curLedger.runningBalance || 0) + deltaGrandTotal) * 100) / 100,
+        updatedAt: now,
+      };
+      if (subAccountId && subAccountName) {
+        ledgerUpdate.subAccountId = subAccountId;
+        ledgerUpdate.subAccountName = subAccountName.trim();
+        if (curLedger.description) {
+          const cleanDesc = curLedger.description.replace(/\s+for\s+[^(]+(\(|$)/, '$1');
+          const matchBill = cleanDesc.match(/(\(Bill:.*\))/);
+          ledgerUpdate.description = matchBill
+            ? `Sale Invoice #${cleanInvoiceNo} for ${subAccountName.trim()} ${matchBill[1]}`
+            : `Sale Invoice #${cleanInvoiceNo} for ${subAccountName.trim()}`;
+        }
+      } else if (subAccountId === '') {
+        ledgerUpdate.subAccountId = deleteField();
+        ledgerUpdate.subAccountName = deleteField();
+        if (curLedger.description) {
+          ledgerUpdate.description = curLedger.description.replace(/\s+for\s+[^(]+(\(|$)/, '$1');
+        }
+      }
+      transaction.update(ledgerRef, ledgerUpdate);
+    }
+
+    // 7. Update Sale Document
+    const newRemainingBalance = Math.max(0, grandTotal - initialPaymentApplied);
+    const newPaymentStatus = newRemainingBalance <= 0
+      ? 'paid'
+      : (initialPaymentApplied > 0 ? 'partial' : 'unpaid');
+
+    const updatedSaleItems: SaleItem[] = items.map((it) => {
+      const qty = Number(it.quantity) || 1;
+      const unitP = Number(it.unitPrice) || 0;
+      const origP = it.originalPrice !== undefined ? Number(it.originalPrice) : unitP;
+      const pubD = it.publisherDiscountPercent !== undefined ? Number(it.publisherDiscountPercent) : 0;
+      const lineD = it.lineDiscount !== undefined ? Number(it.lineDiscount) : 0;
+      const totalP = Number(it.totalPrice);
+      const effP = qty > 0 ? totalP / qty : unitP;
+
+      return {
+        productId: it.productId,
+        productName: it.productName,
+        sku: it.sku,
+        classification: it.classification || 'book',
+        isDiscountEligible: it.isDiscountEligible !== false,
+        quantity: qty,
+        costPrice: unitP,
+        unitPrice: unitP,
+        originalPrice: origP,
+        mrp: origP,
+        discountRate: pubD,
+        discountPercent: pubD,
+        discountAmount: qty > 0 ? lineD / qty : 0,
+        effectivePrice: effP,
+        sellingPrice: effP,
+        lineTotal: totalP,
+      };
+    });
+
+    const editHistoryEntry = {
+      editedAt: now,
+      editedByUserId: userId,
+      editedByEmail: userEmail,
+      oldGrandTotal: oldSale.grandTotal,
+      newGrandTotal: grandTotal,
+      reason: `Invoice items/pricing edited. Delta: PKR ${deltaGrandTotal.toFixed(2)}`,
+    };
+
+    const updatedSaleDoc: Partial<SaleDocument> = {
+      items: updatedSaleItems,
+      productIds: Array.from(new Set(updatedSaleItems.map((i) => i.productId))),
+      subtotal: Number(subtotal),
+      totalDiscount: Number(totalDiscount),
+      grandTotal: Number(grandTotal),
+      balanceAddedToCredit: newRemainingBalance,
+      paymentStatus: newPaymentStatus,
+      updatedAt: now,
+      editHistory: [...(oldSale.editHistory || []), editHistoryEntry],
+    };
+
+    if (subAccountId && subAccountName) {
+      updatedSaleDoc.subAccountId = subAccountId;
+      updatedSaleDoc.subAccountName = subAccountName.trim();
+    } else if (subAccountId === '') {
+      updatedSaleDoc.subAccountId = deleteField() as any;
+      updatedSaleDoc.subAccountName = deleteField() as any;
+    }
+
+    if (dueDate !== undefined) {
+      updatedSaleDoc.dueDate = dueDate || (deleteField() as any);
+    }
+
+    if (notes !== undefined) {
+      updatedSaleDoc.notes = notes.trim() || (deleteField() as any);
+    }
+
+    transaction.update(saleRef, updatedSaleDoc);
+
+    return {
+      ...oldSale,
+      ...updatedSaleDoc,
+    } as SaleDocument;
+  });
+
+  // Log Audit Event
+  await logAuditEvent(
+    'SALE_INVOICE_EDIT',
+    'sales',
+    `Invoice #${cleanInvoiceNo} edited. New Grand Total: PKR ${grandTotal.toFixed(2)}`,
+    cleanSaleId,
+    userId,
+    userEmail
+  );
+
+  return resultSale;
 };
 
 export interface UpdateSaleSubAccountParams {
