@@ -1,5 +1,5 @@
 import type { SaleDocument } from '../types/database';
-import { formatDate, formatCurrency, formatInvoiceDisplay } from './formatters.ts';
+import { formatDate, formatCurrency, formatInvoiceDisplay, getInvoiceBusinessDate } from './formatters.ts';
 import { STORE_CONTACT_DETAILS } from './whatsappTemplates.ts';
 
 /**
@@ -16,7 +16,7 @@ function escapePdfText(str: string): string {
  */
 export function generateInvoicePdfRaw(sale: SaleDocument): string {
   const formattedInvoiceNo = formatInvoiceDisplay(sale.invoiceNo);
-  const dateStr = formatDate(sale.saleDate);
+  const dateStr = formatDate(getInvoiceBusinessDate(sale));
   const customerName = sale.customerName || 'Valued Customer';
   const isCredit = sale.paymentMethod === 'credit' || (sale.balanceAddedToCredit || 0) > 0;
 

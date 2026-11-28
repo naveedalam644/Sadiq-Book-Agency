@@ -24,6 +24,7 @@ import {
 import { batchUpdateSeriesDiscount } from '../services/priceListService';
 import { useAuth } from '../hooks/useAuth';
 import { useToast } from '../hooks/useToast';
+import { getBusinessTodayYMD } from '../utils/formatters';
 
 export const PublisherAnalytics: React.FC = () => {
   const { currentUser } = useAuth();
@@ -43,27 +44,28 @@ export const PublisherAnalytics: React.FC = () => {
   const [seriesDiscountInputs, setSeriesDiscountInputs] = useState<Record<string, string>>({});
   const [isUpdatingSeries, setIsUpdatingSeries] = useState<Record<string, boolean>>({});
 
-  // Compute dates based on preset
+  // Compute dates based on preset in Asia/Karachi
   useEffect(() => {
-    const now = new Date();
-    const y = now.getFullYear();
-    const m = now.getMonth();
+    const todayYMD = getBusinessTodayYMD();
+    const [y, m1] = todayYMD.split('-').map(Number);
+    const m = m1 - 1; // 0-indexed month
+
+    const fmtUtcYMD = (dt: Date) =>
+      `${dt.getUTCFullYear()}-${String(dt.getUTCMonth() + 1).padStart(2, '0')}-${String(dt.getUTCDate()).padStart(2, '0')}`;
 
     if (periodPreset === 'this_month') {
-      const start = new Date(y, m, 1).toISOString().split('T')[0];
-      const end = new Date(y, m + 1, 0).toISOString().split('T')[0];
+      const start = fmtUtcYMD(new Date(Date.UTC(y, m, 1)));
+      const end = fmtUtcYMD(new Date(Date.UTC(y, m + 1, 0)));
       setStartDate(start);
       setEndDate(end);
     } else if (periodPreset === 'last_month') {
-      const start = new Date(y, m - 1, 1).toISOString().split('T')[0];
-      const end = new Date(y, m, 0).toISOString().split('T')[0];
+      const start = fmtUtcYMD(new Date(Date.UTC(y, m - 1, 1)));
+      const end = fmtUtcYMD(new Date(Date.UTC(y, m, 0)));
       setStartDate(start);
       setEndDate(end);
     } else if (periodPreset === 'this_year') {
-      const start = new Date(y, 0, 1).toISOString().split('T')[0];
-      const end = new Date(y, 11, 31).toISOString().split('T')[0];
-      setStartDate(start);
-      setEndDate(end);
+      setStartDate(`${y}-01-01`);
+      setEndDate(`${y}-12-31`);
     }
   }, [periodPreset]);
 

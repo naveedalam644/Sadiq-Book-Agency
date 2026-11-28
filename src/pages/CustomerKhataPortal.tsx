@@ -44,6 +44,7 @@ import {
   formatCurrency,
   formatDate,
   formatInvoiceDisplayDateTime,
+  getBusinessTodayYMD,
 } from '../utils/formatters';
 
 export const CustomerKhataPortal: React.FC = () => {
@@ -155,19 +156,17 @@ export const CustomerKhataPortal: React.FC = () => {
   };
 
   const handleThisMonthPreset = () => {
-    const now = new Date();
-    const year = now.getFullYear();
-    const month = String(now.getMonth() + 1).padStart(2, '0');
+    const today = getBusinessTodayYMD();
+    const [year, month] = today.split('-');
     const firstDay = `${year}-${month}-01`;
-    const today = now.toISOString().split('T')[0];
     setStartDate(firstDay);
     setEndDate(today);
   };
 
   const handleLast30DaysPreset = () => {
     const now = new Date();
-    const prior30 = new Date(now.getTime() - 30 * 24 * 60 * 60 * 1000).toISOString().split('T')[0];
-    const today = now.toISOString().split('T')[0];
+    const prior30 = getBusinessTodayYMD(new Date(now.getTime() - 30 * 24 * 60 * 60 * 1000));
+    const today = getBusinessTodayYMD(now);
     setStartDate(prior30);
     setEndDate(today);
   };

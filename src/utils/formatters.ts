@@ -35,39 +35,94 @@ export const parseSafeTimestamp = (val: any): number => {
 };
 
 /**
+ * Deterministic newest-first comparator for sales invoices.
+ * Any record with a future timestamp (> now + 60s, e.g. from a misconfigured device clock)
+ * is placed after valid current/past invoices so newly created invoices always appear at the top.
+ */
+export const compareSalesNewestFirst = (
+  a: { createdAt?: unknown; invoiceNo?: string },
+  b: { createdAt?: unknown; invoiceNo?: string },
+  nowMs: number = Date.now()
+): number => {
+  const tA = parseSafeTimestamp(a.createdAt);
+  const tB = parseSafeTimestamp(b.createdAt);
+  const toleranceMs = 60_000;
+  const isFutureA = tA > nowMs + toleranceMs;
+  const isFutureB = tB > nowMs + toleranceMs;
+
+  if (isFutureA !== isFutureB) {
+    return isFutureA ? 1 : -1;
+  }
+  if (tB !== tA) return tB - tA;
+  return (b.invoiceNo || '').localeCompare(a.invoiceNo || '');
+};
+
+/**
  * Returns today's business date formatted as YYYY-MM-DD in the business timezone (Asia/Karachi).
  */
 export const getBusinessTodayYMD = (refDate: Date = new Date()): string => {
-  const formatter = new Intl.DateTimeFormat('en-CA', {
+  const d = isNaN(refDate.getTime()) ? new Date() : refDate;
+  return new Intl.DateTimeFormat('en-CA', {
     timeZone: BUSINESS_TIMEZONE,
     year: 'numeric',
     month: '2-digit',
     day: '2-digit',
-  });
-  return formatter.format(refDate);
+  }).format(d);
 };
 
 /**
- * Extracts canonical business date (YYYY-MM-DD) for an invoice.
- * Prioritizes the deterministic, collision-resistant date prefix embedded in invoice numbers
- * (e.g. INV-20261126-0003 -> "2026-11-26") before falling back to saleDate or createdAt in Asia/Karachi.
+ * Extracts canonical business date (YYYY-MM-DD) for an invoice in Asia/Karachi.
+ * Prioritizes date-only saleDate, converts timestamp saleDate to Asia/Karachi,
+ * then falls back to invoiceNo date prefix and createdAt in Asia/Karachi.
+ * If a stored saleDate or invoiceNo date is ahead of the immutable createdAt date in Asia/Karachi
+ * (caused by a prior UTC/timezone shift), it resolves to the true Asia/Karachi creation date.
  */
 export const getInvoiceBusinessDate = (sale?: { invoiceNo?: string; saleDate?: string; createdAt?: string }): string => {
   if (!sale) return getBusinessTodayYMD();
+
+  let createdKarachiYMD: string | null = null;
+  if (sale.createdAt) {
+    const createdDate = new Date(sale.createdAt);
+    if (!isNaN(createdDate.getTime())) {
+      createdKarachiYMD = getBusinessTodayYMD(createdDate);
+    }
+  }
+
+  let resolvedSaleDateYMD: string | null = null;
+  if (sale.saleDate) {
+    const trimmed = sale.saleDate.trim();
+    if (/^\d{4}-\d{2}-\d{2}$/.test(trimmed)) {
+      resolvedSaleDateYMD = trimmed;
+    } else {
+      const parsedSaleDate = new Date(trimmed);
+      if (!isNaN(parsedSaleDate.getTime())) {
+        resolvedSaleDateYMD = getBusinessTodayYMD(parsedSaleDate);
+      }
+    }
+  }
+
+  if (resolvedSaleDateYMD) {
+    if (createdKarachiYMD && resolvedSaleDateYMD > createdKarachiYMD) {
+      return createdKarachiYMD;
+    }
+    return resolvedSaleDateYMD;
+  }
+
   if (sale.invoiceNo) {
     const match = sale.invoiceNo.match(/^INV-(\d{4})(\d{2})(\d{2})-/i);
     if (match) {
-      return `${match[1]}-${match[2]}-${match[3]}`;
+      const invYMD = `${match[1]}-${match[2]}-${match[3]}`;
+      if (createdKarachiYMD && invYMD > createdKarachiYMD) {
+        return createdKarachiYMD;
+      }
+      return invYMD;
     }
   }
-  if (sale.saleDate) {
-    return sale.saleDate.split('T')[0];
+
+  if (createdKarachiYMD) {
+    return createdKarachiYMD;
   }
   if (sale.createdAt) {
-    const date = new Date(sale.createdAt);
-    if (!isNaN(date.getTime())) {
-      return getBusinessTodayYMD(date);
-    }
     return sale.createdAt.split('T')[0];
   }
   return getBusinessTodayYMD();
@@ -75,10 +130,11 @@ export const getInvoiceBusinessDate = (sale?: { invoiceNo?: string; saleDate?: s
 
 export const formatDate = (isoString?: string): string => {
   if (!isoString) return '—';
+  const trimmed = isoString.trim();
   // If it's a date-only string YYYY-MM-DD, parse year, month, day explicitly
   // and construct UTC noon to guarantee zero day-shift regardless of browser timezone
-  if (/^\d{4}-\d{2}-\d{2}$/.test(isoString)) {
-    const [year, month, day] = isoString.split('-').map(Number);
+  if (/^\d{4}-\d{2}-\d{2}$/.test(trimmed)) {
+    const [year, month, day] = trimmed.split('-').map(Number);
     const date = new Date(Date.UTC(year, month - 1, day, 12, 0, 0));
     return new Intl.DateTimeFormat('en-GB', {
       timeZone: BUSINESS_TIMEZONE,
@@ -87,7 +143,7 @@ export const formatDate = (isoString?: string): string => {
       year: 'numeric',
     }).format(date);
   }
-  const date = new Date(isoString);
+  const date = new Date(trimmed);
   if (isNaN(date.getTime())) return isoString;
   return new Intl.DateTimeFormat('en-GB', {
     timeZone: BUSINESS_TIMEZONE,

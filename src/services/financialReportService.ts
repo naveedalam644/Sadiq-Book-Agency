@@ -1777,9 +1777,12 @@ export const calculateCustomerReceivablesMetrics = (
         totalOverdueAmount = roundMoney(totalOverdueAmount + overdueAcc);
 
         if (oldestOverdueDebitDate) {
-          const d = new Date(oldestOverdueDebitDate);
-          d.setDate(d.getDate() + creditDays);
-          estimatedDueDate = d.toISOString().split('T')[0];
+          const baseYMD = /^\d{4}-\d{2}-\d{2}$/.test(oldestOverdueDebitDate)
+            ? oldestOverdueDebitDate
+            : getBusinessTodayYMD(new Date(oldestOverdueDebitDate));
+          const [oy, om, od] = baseYMD.split('-').map(Number);
+          const dueUtc = new Date(Date.UTC(oy, om - 1, od + creditDays, 12, 0, 0));
+          estimatedDueDate = getBusinessTodayYMD(dueUtc);
         } else {
           estimatedDueDate = 'Overdue';
         }

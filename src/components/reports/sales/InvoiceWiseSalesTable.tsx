@@ -1,7 +1,7 @@
 import React, { useState } from 'react';
 import type { SaleDocument, CustomerDocument } from '../../../types/database';
 import { formatCurrency } from '../../../utils/money';
-import { formatDate } from '../../../utils/formatters';
+import { formatDate, getInvoiceBusinessDate } from '../../../utils/formatters';
 import { ChevronLeft, ChevronRight, Printer, MessageSquare } from 'lucide-react';
 import { A4InvoiceModal } from '../../pos/A4InvoiceModal';
 import { WhatsAppMessageModal } from '../../common/WhatsAppMessageModal';
@@ -68,7 +68,7 @@ export const InvoiceWiseSalesTable: React.FC<InvoiceWiseSalesTableProps> = ({ sa
             {currentSales.map((sale) => (
               <tr key={sale.id} className="hover:bg-slate-50/80 transition-colors">
                 <td className="py-3 px-4 font-mono font-bold text-slate-900">{sale.invoiceNo}</td>
-                <td className="py-3 px-4 text-slate-600">{formatDate(sale.saleDate)}</td>
+                <td className="py-3 px-4 text-slate-600">{formatDate(getInvoiceBusinessDate(sale))}</td>
                 <td className="py-3 px-4 font-semibold text-slate-800">
                   {sale.customerName || 'Counter Cash'}
                 </td>

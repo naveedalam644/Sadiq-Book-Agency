@@ -129,7 +129,7 @@ export const CustomerBillModal: React.FC<CustomerBillModalProps> = ({
 
       // Prefill due date if customer has creditDays configured
       if (typeof customer.creditDays === 'number' && customer.creditDays > 0) {
-        const today = new Date().toISOString().split('T')[0];
+        const today = getBusinessTodayYMD();
         const autoDue = calculateInvoiceDueDate(today, customer.creditDays);
         setDueDate(autoDue || '');
       } else {

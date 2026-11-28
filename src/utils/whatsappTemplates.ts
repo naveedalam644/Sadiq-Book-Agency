@@ -5,7 +5,7 @@ import type {
   CustomerLedgerDocument,
   PaymentDocument,
 } from '../types/database';
-import { formatCurrency, formatDate, formatInvoiceDisplay } from './formatters.ts';
+import { formatCurrency, formatDate, formatInvoiceDisplay, getInvoiceBusinessDate } from './formatters.ts';
 
 export const STORE_CONTACT_DETAILS = {
   name: 'Sadiq Book Agency',
@@ -24,7 +24,7 @@ export function buildInvoiceWhatsAppMessage(params: {
   const isCreditSale = sale.paymentMethod === 'credit' || (sale.balanceAddedToCredit || 0) > 0;
   const totalQty = sale.items.reduce((sum, item) => sum + (Number(item.quantity) || 0), 0);
   const formattedInvoiceNo = formatInvoiceDisplay(sale.invoiceNo);
-  const dateStr = formatDate(sale.saleDate);
+  const dateStr = formatDate(getInvoiceBusinessDate(sale));
 
   let msg = `Assalam-o-Alaikum *${sale.customerName || 'Valued Customer'}*,\n\n`;
   msg += `Thank you for shopping at *${STORE_CONTACT_DETAILS.name}*.\n`;

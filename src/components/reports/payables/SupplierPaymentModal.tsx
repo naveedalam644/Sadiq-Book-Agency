@@ -7,6 +7,7 @@ import { Button } from '../../common/Button';
 import type { SupplierDocument } from '../../../types/database';
 import { recordSupplierPaymentTransaction } from '../../../services/supplierService';
 import { formatCurrency } from '../../../utils/money';
+import { getBusinessTodayYMD } from '../../../utils/formatters';
 
 export interface SupplierPaymentModalProps {
   isOpen: boolean;
@@ -24,7 +25,7 @@ export const SupplierPaymentModal: React.FC<SupplierPaymentModalProps> = ({
   const [amount, setAmount] = useState<number | ''>('');
   const [paymentMode, setPaymentMode] = useState<'cash' | 'bank_transfer' | 'cheque'>('cash');
   const [transactionReference, setTransactionReference] = useState('');
-  const [paymentDate, setPaymentDate] = useState(() => new Date().toISOString().split('T')[0]);
+  const [paymentDate, setPaymentDate] = useState(() => getBusinessTodayYMD());
   const [notes, setNotes] = useState('');
   const [receiptNo, setReceiptNo] = useState('');
   const [isSubmitting, setIsSubmitting] = useState(false);
@@ -36,7 +37,7 @@ export const SupplierPaymentModal: React.FC<SupplierPaymentModalProps> = ({
       setAmount(bal > 0 ? bal : '');
       setPaymentMode('cash');
       setTransactionReference('');
-      setPaymentDate(new Date().toISOString().split('T')[0]);
+      setPaymentDate(getBusinessTodayYMD());
       setNotes('');
       setReceiptNo('');
       setFormError(null);

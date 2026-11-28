@@ -35,7 +35,7 @@ import type {
 import { A4InvoiceModal } from '../components/pos/A4InvoiceModal';
 import { WhatsAppMessageModal } from '../components/common/WhatsAppMessageModal';
 import { buildInvoiceWhatsAppMessage, buildSalesReturnWhatsAppMessage } from '../utils/whatsappTemplates';
-import { formatInvoiceDisplay, formatInvoiceDisplayDateTime, parseSafeTimestamp } from '../utils/formatters';
+import { compareSalesNewestFirst, formatInvoiceDisplay, formatInvoiceDisplayDateTime, getInvoiceBusinessDate } from '../utils/formatters';
 import { useAuth } from '../hooks/useAuth';
 
 export const SalesHistory: React.FC = () => {
@@ -125,8 +125,8 @@ export const SalesHistory: React.FC = () => {
     try {
       const filters: SalesHistoryFilters = {
         searchTerm: searchTerm.trim() || undefined,
-        startDate: startDate ? new Date(startDate).toISOString() : undefined,
-        endDate: endDate ? new Date(endDate + 'T23:59:59').toISOString() : undefined,
+        startDate: startDate || undefined,
+        endDate: endDate || undefined,
         customerType: customerType !== 'all' ? customerType : undefined,
         paymentStatus: paymentStatus !== 'all' ? paymentStatus : undefined,
       };
@@ -145,13 +145,8 @@ export const SalesHistory: React.FC = () => {
         res.sales.forEach((s) => map.set(s.id || s.invoiceNo, s));
 
         const merged = Array.from(map.values());
-        // Stable descending sort: newest createdAt first; if same second, invoiceNo descending
-        merged.sort((a, b) => {
-          const tA = parseSafeTimestamp(a.createdAt);
-          const tB = parseSafeTimestamp(b.createdAt);
-          if (tB !== tA) return tB - tA;
-          return (b.invoiceNo || '').localeCompare(a.invoiceNo || '');
-        });
+        // Stable descending sort: newest valid createdAt first; future-clock anomalies placed after current invoices
+        merged.sort((a, b) => compareSalesNewestFirst(a, b));
         return merged;
       });
 
@@ -452,7 +447,7 @@ export const SalesHistory: React.FC = () => {
                       ? sale.grandTotal
                       : 0;
                   const dueInfo = getInvoiceDueStatus({
-                    saleDate: sale.saleDate || sale.createdAt,
+                    saleDate: getInvoiceBusinessDate(sale),
                     dueDate: sale.dueDate,
                     grandTotal: sale.grandTotal,
                     remainingBalance: remaining,

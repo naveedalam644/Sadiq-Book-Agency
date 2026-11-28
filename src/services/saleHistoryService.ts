@@ -28,7 +28,7 @@ import type {
   CustomerType,
 } from '../types/database';
 import { logAuditEvent } from './auditService';
-import { getBusinessTodayYMD, parseSafeTimestamp } from '../utils/formatters';
+import { compareSalesNewestFirst, getBusinessTodayYMD, getInvoiceBusinessDate, parseSafeTimestamp } from '../utils/formatters';
 import { updateInventorySummaryDeltas } from './summaryService';
 import {
   restoreBatchesInTransaction,
@@ -130,20 +130,17 @@ export const getSalesHistoryPaginated = async (
     }
 
     if (filters.startDate) {
-      sales = sales.filter((s) => s.saleDate >= filters.startDate!.split('T')[0]);
+      const startYMD = filters.startDate.split('T')[0];
+      sales = sales.filter((s) => getInvoiceBusinessDate(s) >= startYMD);
     }
 
     if (filters.endDate) {
-      sales = sales.filter((s) => s.saleDate <= filters.endDate!.split('T')[0] + '\uf8ff');
+      const endYMD = filters.endDate.split('T')[0];
+      sales = sales.filter((s) => getInvoiceBusinessDate(s) <= endYMD);
     }
 
-    // Deterministic descending sort: newest createdAt first; if identical timestamp, sort by invoiceNo descending
-    sales.sort((a, b) => {
-      const tA = parseSafeTimestamp(a.createdAt);
-      const tB = parseSafeTimestamp(b.createdAt);
-      if (tB !== tA) return tB - tA;
-      return (b.invoiceNo || '').localeCompare(a.invoiceNo || '');
-    });
+    // Deterministic descending sort: newest valid createdAt first; future-clock anomalies placed after current invoices
+    sales.sort((a, b) => compareSalesNewestFirst(a, b));
 
     const nextCursor = hasMore ? docs[docs.length - 1] : null;
 

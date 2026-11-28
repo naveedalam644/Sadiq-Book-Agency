@@ -42,7 +42,7 @@ import { getProductsPaginated } from '../../services/productService';
 import { getActivePublishers } from '../../services/publisherService';
 import { getActiveSeriesByPublisher } from '../../services/seriesService';
 import { STANDARD_CLASSES } from '../../services/syllabusService';
-import { formatCurrency } from '../../utils/formatters';
+import { formatCurrency, getBusinessTodayYMD } from '../../utils/formatters';
 import {
   type PurchaseItemRow,
   CORE_CATEGORIES,
@@ -64,9 +64,9 @@ export interface PurchaseFormModalProps {
   initialData?: PurchaseDocument | null;
 }
 
-const getInitialDate = () => new Date().toISOString().split('T')[0];
+const getInitialDate = () => getBusinessTodayYMD();
 const generateInitialInvoiceNo = () =>
-  `PUR-${new Date().getFullYear()}-${Math.floor(1000 + Math.random() * 9000)}`;
+  `PUR-${getBusinessTodayYMD().slice(0, 4)}-${Math.floor(1000 + Math.random() * 9000)}`;
 
 export const PurchaseFormModal: React.FC<PurchaseFormModalProps> = ({
   isOpen,

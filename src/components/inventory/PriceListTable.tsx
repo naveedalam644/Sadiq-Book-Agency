@@ -31,7 +31,7 @@ import { getActivePublishers } from '../../services/publisherService';
 import { getActiveSeriesByPublisher } from '../../services/seriesService';
 import { useAuth } from '../../hooks/useAuth';
 import { useToast } from '../../hooks/useToast';
-import { formatCurrency, formatNumber } from '../../utils/formatters';
+import { BUSINESS_TIMEZONE, formatCurrency, formatNumber } from '../../utils/formatters';
 
 export interface PriceListTableProps {
   initialPublisherId?: string;
@@ -183,6 +183,7 @@ export const PriceListTable: React.FC<PriceListTableProps> = ({
       : '';
 
     const currentDateStr = new Date().toLocaleDateString('en-GB', {
+      timeZone: BUSINESS_TIMEZONE,
       day: '2-digit',
       month: 'short',
       year: 'numeric',

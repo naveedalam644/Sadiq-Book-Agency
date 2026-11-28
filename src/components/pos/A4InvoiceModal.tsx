@@ -2,7 +2,7 @@ import React, { useState, useEffect } from 'react';
 import { createPortal } from 'react-dom';
 import { Printer, X, FileText, Phone, MapPin, Check, Receipt, Download } from 'lucide-react';
 import type { SaleDocument, CustomerDocument } from '../../types/database';
-import { formatDate, amountToWords, formatInvoiceDisplay } from '../../utils/formatters';
+import { formatDate, amountToWords, formatInvoiceDisplay, getInvoiceBusinessDate } from '../../utils/formatters';
 import { WhatsAppMessageModal } from '../common/WhatsAppMessageModal';
 import { WhatsAppIcon } from '../common/WhatsAppIcon';
 import { buildInvoiceWhatsAppMessage } from '../../utils/whatsappTemplates';
@@ -233,7 +233,7 @@ export const A4InvoiceModal: React.FC<A4InvoiceModalProps> = ({
                 </div>
                 <div className="flex justify-between">
                   <span className="font-bold">Date:</span>
-                  <span className="font-bold">{formatDate(sale.saleDate)}</span>
+                  <span className="font-bold">{formatDate(getInvoiceBusinessDate(sale))}</span>
                 </div>
                 <div className="flex justify-between">
                   <span className="font-bold">Customer:</span>
@@ -517,7 +517,7 @@ export const A4InvoiceModal: React.FC<A4InvoiceModalProps> = ({
                     </div>
                     <div className="flex justify-between items-center">
                       <span className="font-bold text-slate-700">Date:</span>
-                      <span className="font-mono text-black">{formatDate(sale.saleDate)}</span>
+                      <span className="font-mono text-black">{formatDate(getInvoiceBusinessDate(sale))}</span>
                     </div>
                     <div className="flex justify-between items-center">
                       <span className="font-bold text-slate-700">Payment Terms:</span>

@@ -4,15 +4,19 @@
  */
 
 import type { DateRangePreset, DateRange } from '../types/reports';
-import { formatDate } from './formatters';
+import { formatDate, getBusinessTodayYMD } from './formatters.ts';
 
 /**
- * Formats a Date object to local YYYY-MM-DD string.
+ * Formats a Date object to YYYY-MM-DD in Asia/Karachi.
  */
 export const formatYMD = (d: Date): string => {
-  const y = d.getFullYear();
-  const m = String(d.getMonth() + 1).padStart(2, '0');
-  const day = String(d.getDate()).padStart(2, '0');
+  return getBusinessTodayYMD(d);
+};
+
+const formatUtcCalendarYMD = (d: Date): string => {
+  const y = d.getUTCFullYear();
+  const m = String(d.getUTCMonth() + 1).padStart(2, '0');
+  const day = String(d.getUTCDate()).padStart(2, '0');
   return `${y}-${m}-${day}`;
 };
 
@@ -64,9 +68,9 @@ export const computeDateRange = (
   customEnd?: string,
   referenceDate = new Date()
 ): DateRange => {
-  const now = new Date(referenceDate.getTime());
-  const y = now.getFullYear();
-  const m = now.getMonth(); // 0-indexed
+  const todayYMD = getBusinessTodayYMD(referenceDate);
+  const [y, m1, d] = todayYMD.split('-').map(Number);
+  const m = m1 - 1; // 0-indexed
 
   let startStr: string;
   let endStr: string;
@@ -74,15 +78,15 @@ export const computeDateRange = (
 
   switch (preset) {
     case 'today': {
-      startStr = formatYMD(now);
-      endStr = startStr;
+      startStr = todayYMD;
+      endStr = todayYMD;
       labelStr = `Today (${formatDate(startStr)})`;
       break;
     }
 
     case 'yesterday': {
-      const yesterday = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1);
-      startStr = formatYMD(yesterday);
+      const yesterday = new Date(Date.UTC(y, m, d - 1, 12, 0, 0));
+      startStr = formatUtcCalendarYMD(yesterday);
       endStr = startStr;
       labelStr = `Yesterday (${formatDate(startStr)})`;
       break;
@@ -90,30 +94,31 @@ export const computeDateRange = (
 
     case 'this_week': {
       // Monday as the start of the week
-      const currentDay = now.getDay(); // 0 is Sunday, 1 is Monday...
+      const todayUtc = new Date(Date.UTC(y, m, d, 12, 0, 0));
+      const currentDay = todayUtc.getUTCDay(); // 0 is Sunday, 1 is Monday...
       const distanceToMonday = currentDay === 0 ? 6 : currentDay - 1;
-      const monday = new Date(now.getFullYear(), now.getMonth(), now.getDate() - distanceToMonday);
-      startStr = formatYMD(monday);
-      endStr = formatYMD(now);
+      const monday = new Date(Date.UTC(y, m, d - distanceToMonday, 12, 0, 0));
+      startStr = formatUtcCalendarYMD(monday);
+      endStr = todayYMD;
       labelStr = `This Week (${formatDate(startStr)} – ${formatDate(endStr)})`;
       break;
     }
 
     case 'this_month': {
-      const firstDay = new Date(y, m, 1);
-      const lastDay = new Date(y, m + 1, 0); // Last day of current month
-      startStr = formatYMD(firstDay);
-      endStr = formatYMD(lastDay);
+      const firstDay = new Date(Date.UTC(y, m, 1, 12, 0, 0));
+      const lastDay = new Date(Date.UTC(y, m + 1, 0, 12, 0, 0)); // Last day of current month
+      startStr = formatUtcCalendarYMD(firstDay);
+      endStr = formatUtcCalendarYMD(lastDay);
       labelStr = `This Month (${formatDate(startStr)} – ${formatDate(endStr)})`;
       break;
     }
 
     case 'last_month': {
       // Handles year boundary: e.g. January (m=0) -> December of (y-1)
-      const firstDayLastMonth = new Date(y, m - 1, 1);
-      const lastDayLastMonth = new Date(y, m, 0);
-      startStr = formatYMD(firstDayLastMonth);
-      endStr = formatYMD(lastDayLastMonth);
+      const firstDayLastMonth = new Date(Date.UTC(y, m - 1, 1, 12, 0, 0));
+      const lastDayLastMonth = new Date(Date.UTC(y, m, 0, 12, 0, 0));
+      startStr = formatUtcCalendarYMD(firstDayLastMonth);
+      endStr = formatUtcCalendarYMD(lastDayLastMonth);
       labelStr = `Previous Month (${formatDate(startStr)} – ${formatDate(endStr)})`;
       break;
     }
@@ -126,8 +131,8 @@ export const computeDateRange = (
         endStr = customEnd;
       } else {
         // Fallback to this month if custom dates are incomplete or invalid
-        startStr = formatYMD(new Date(y, m, 1));
-        endStr = formatYMD(new Date(y, m + 1, 0));
+        startStr = formatUtcCalendarYMD(new Date(Date.UTC(y, m, 1, 12, 0, 0)));
+        endStr = formatUtcCalendarYMD(new Date(Date.UTC(y, m + 1, 0, 12, 0, 0)));
       }
       labelStr = `Custom (${formatDate(startStr)} – ${formatDate(endStr)})`;
       break;

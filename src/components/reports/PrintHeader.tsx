@@ -1,4 +1,5 @@
 import React from 'react';
+import { BUSINESS_TIMEZONE } from '../../utils/formatters';
 
 export interface PrintHeaderProps {
   title: string;
@@ -12,6 +13,7 @@ export const PrintHeader: React.FC<PrintHeaderProps> = ({
   recordCount,
 }) => {
   const printedAt = new Date().toLocaleString('en-PK', {
+    timeZone: BUSINESS_TIMEZONE,
     year: 'numeric',
     month: 'short',
     day: 'numeric',
