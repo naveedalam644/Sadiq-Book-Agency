@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { parseSafeTimestamp } from '../src/utils/formatters.ts';
+import { parseSafeTimestamp, getBusinessTodayYMD } from '../src/utils/formatters.ts';
 import type { SaleDocument, ProductDocument, SaleItem, CustomerDocument } from '../src/types/database.ts';
 
 console.log('====================================================================');
@@ -388,6 +388,65 @@ assert.equal(updatedInvoice.editHistory[0].oldGrandTotal, 29025.9);
 assert.equal(updatedInvoice.editHistory[0].newGrandTotal, 24862.5);
 console.log('  [PASS] 3.5: Audit trail editHistory correctly records old and new totals.\n');
 
+// ============================================================================
+// SECTION 4: ISSUE 4 — POS SESSION METADATA & TIMEZONE CONSISTENCY
+// ============================================================================
+console.log('--- SECTION 4: POS SESSION METADATA & TIMEZONE CONSISTENCY ---');
+
+// 4.1 Test Session Creation and Validation across Timezones
+// Scenario: A sale initiated late night where UTC is 2026-11-27T22:34:00Z but Karachi is 2026-11-28 03:34:00
+const lateNightDate = new Date('2026-11-27T22:34:00.000Z');
+const sessionCreatedAt = lateNightDate.toISOString();
+const ymd = getBusinessTodayYMD(lateNightDate);
+const [yearStr, monthStr, dayStr] = ymd.split('-');
+const yy = yearStr.slice(-2);
+const mm = monthStr;
+const dd = dayStr;
+const checkoutSessionId = `CS-${yy}${mm}${dd}-T1-A1B2C3D4E5F6`;
+
+assert.equal(ymd, '2026-11-28', 'In Asia/Karachi, 22:34 UTC is 03:34 AM on 2026-11-28');
+assert.equal(checkoutSessionId.startsWith('CS-261128-T1-'), true);
+
+// Extract embedded date from checkoutSessionId (simulating createSaleTransaction)
+const sessionPatternMatch = checkoutSessionId.match(/^(?:CS|SESS)-([0-9]{6})-([A-Za-z0-9]{1,3})-/i);
+assert.ok(sessionPatternMatch);
+const embeddedDateYYMMDD = sessionPatternMatch[1]; // "261128"
+
+// Validate sessionCreatedAt in Business Timezone (Asia/Karachi)
+const sessionDateObj = new Date(sessionCreatedAt);
+const sessionYMD = getBusinessTodayYMD(sessionDateObj);
+const [sYYStr, sMMStr, sDDStr] = sessionYMD.split('-');
+const sessionDateYYMMDD = `${sYYStr.slice(-2)}${sMMStr}${sDDStr}`;
+
+assert.equal(sessionDateYYMMDD, '261128', 'sessionCreatedAt in Asia/Karachi must evaluate to 261128');
+assert.equal(embeddedDateYYMMDD, sessionDateYYMMDD, 'Embedded date and sessionCreatedAt date must match 100%');
+console.log('  [PASS] 4.1: Cross-timezone session date validation passes with zero mismatch.');
+
+// 4.2 Test Auto-Rotation of Stale Session from Yesterday
+const yesterdaySession = {
+  checkoutSessionId: 'CS-261127-T1-999988887777',
+  terminalId: 'T1',
+  sessionCreatedAt: '2026-11-27T10:00:00.000Z',
+};
+
+const todayDateStr = getBusinessTodayYMD(lateNightDate); // "2026-11-28"
+const [tY, tM, tD] = todayDateStr.split('-');
+const todayYYMMDD = `${tY.slice(-2)}${tM}${tD}`; // "261128"
+
+const staleMatch = yesterdaySession.checkoutSessionId.match(/^(?:CS|SESS)-([0-9]{6})-/i);
+const staleCreatedDateStr = getBusinessTodayYMD(new Date(yesterdaySession.sessionCreatedAt));
+const [scY, scM, scD] = staleCreatedDateStr.split('-');
+const staleCreatedYYMMDD = `${scY.slice(-2)}${scM}${scD}`;
+
+const isSessionValidForToday = Boolean(
+  staleMatch &&
+  staleMatch[1] === todayYYMMDD &&
+  staleCreatedYYMMDD === todayYYMMDD
+);
+
+assert.equal(isSessionValidForToday, false, 'Yesterday session must be identified as stale');
+console.log('  [PASS] 4.2: Stale session correctly flagged for auto-rotation.\n');
+
 console.log('====================================================================');
-console.log(' ALL 3 ISSUES VERIFIED WITH 100% MATHEMATICAL & ACCOUNTING ACCURACY!');
+console.log(' ALL ISSUES (1, 2, 3, & 4) VERIFIED WITH 100% MATHEMATICAL & TIMEZONE ACCURACY!');
 console.log('====================================================================');

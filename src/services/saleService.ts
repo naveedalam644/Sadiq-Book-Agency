@@ -126,10 +126,9 @@ export const getOrCreateCheckoutSession = (
   const storageKey = getCheckoutSessionStorageKey(cleanTerm);
 
   const now = new Date();
-  const todayYY = String(now.getFullYear()).slice(-2);
-  const todayMM = String(now.getMonth() + 1).padStart(2, '0');
-  const todayDD = String(now.getDate()).padStart(2, '0');
-  const todayDateYYMMDD = `${todayYY}${todayMM}${todayDD}`;
+  const ymd = getBusinessTodayYMD(now);
+  const [yearStr, monthStr, dayStr] = ymd.split('-');
+  const todayDateYYMMDD = `${yearStr.slice(-2)}${monthStr}${dayStr}`;
 
   if (store) {
     try {
@@ -142,11 +141,17 @@ export const getOrCreateCheckoutSession = (
           parsed.terminalId &&
           parsed.terminalId.toUpperCase() === cleanTerm
         ) {
-          // Strictly verify that the session belongs to TODAY's calendar date.
+          // Strictly verify that the session belongs to TODAY's business date.
           // If the session was generated yesterday or earlier, discard it so new sales
           // use today's session identifier and today's sequential invoice numbering.
           const match = parsed.checkoutSessionId.match(/^(?:CS|SESS)-([0-9]{6})-/i);
-          if (match && match[1] === todayDateYYMMDD) {
+          const sessionCreatedDateStr = parsed.sessionCreatedAt
+            ? getBusinessTodayYMD(new Date(parsed.sessionCreatedAt))
+            : '';
+          const [cYear, cMonth, cDay] = (sessionCreatedDateStr || '').split('-');
+          const sessionCreatedYYMMDD = `${(cYear || '').slice(-2)}${cMonth || ''}${cDay || ''}`;
+
+          if (match && match[1] === todayDateYYMMDD && sessionCreatedYYMMDD === todayDateYYMMDD) {
             return parsed; // Restored exact active session across page refresh / browser restart today!
           }
         }
@@ -236,13 +241,18 @@ export const restoreCheckoutSession = (
       parsed.terminalId.toUpperCase() === cleanTerm
     ) {
       const now = new Date();
-      const todayYY = String(now.getFullYear()).slice(-2);
-      const todayMM = String(now.getMonth() + 1).padStart(2, '0');
-      const todayDD = String(now.getDate()).padStart(2, '0');
-      const todayDateYYMMDD = `${todayYY}${todayMM}${todayDD}`;
+      const ymd = getBusinessTodayYMD(now);
+      const [yearStr, monthStr, dayStr] = ymd.split('-');
+      const todayDateYYMMDD = `${yearStr.slice(-2)}${monthStr}${dayStr}`;
 
       const match = parsed.checkoutSessionId.match(/^(?:CS|SESS)-([0-9]{6})-/i);
-      if (match && match[1] === todayDateYYMMDD) {
+      const sessionCreatedDateStr = parsed.sessionCreatedAt
+        ? getBusinessTodayYMD(new Date(parsed.sessionCreatedAt))
+        : '';
+      const [cYear, cMonth, cDay] = (sessionCreatedDateStr || '').split('-');
+      const sessionCreatedYYMMDD = `${(cYear || '').slice(-2)}${cMonth || ''}${cDay || ''}`;
+
+      if (match && match[1] === todayDateYYMMDD && sessionCreatedYYMMDD === todayDateYYMMDD) {
         return parsed;
       }
     }
@@ -440,12 +450,11 @@ export const processSaleTransaction = async (
     }
     effectiveTerminalId = embeddedTerm;
 
-    // Verify date consistency: sessionCreatedAt must correspond to the session date
+    // Verify date consistency: sessionCreatedAt must correspond to the session date in business timezone (Asia/Karachi)
     const sessionDateObj = new Date(input.sessionCreatedAt);
-    const sessionYY = String(sessionDateObj.getFullYear()).slice(-2);
-    const sessionMM = String(sessionDateObj.getMonth() + 1).padStart(2, '0');
-    const sessionDD = String(sessionDateObj.getDate()).padStart(2, '0');
-    const sessionDateYYMMDD = `${sessionYY}${sessionMM}${sessionDD}`;
+    const sessionYMD = getBusinessTodayYMD(sessionDateObj);
+    const [sYYStr, sMMStr, sDDStr] = sessionYMD.split('-');
+    const sessionDateYYMMDD = `${sYYStr.slice(-2)}${sMMStr}${sDDStr}`;
 
     if (embeddedDateYYMMDD !== sessionDateYYMMDD) {
       throw new Error(`Inconsistent session metadata! Session ID date "${embeddedDateYYMMDD}" does not match sessionCreatedAt date "${sessionDateYYMMDD}".`);

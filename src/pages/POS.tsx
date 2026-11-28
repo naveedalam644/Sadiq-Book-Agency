@@ -2411,7 +2411,7 @@ export const POS: React.FC = () => {
                     Clear Cart
                   </button>
                 )}
-                {submissionError.includes('collision') && (
+                {(submissionError.includes('collision') || submissionError.toLowerCase().includes('session')) && (
                   <button
                     type="button"
                     onClick={() => {

@@ -322,7 +322,24 @@ export const usePOSCart = (options: UsePOSCartOptions = {}) => {
           parsed.session.terminalId &&
           parsed.session.terminalId.toUpperCase() === cleanTerm
         ) {
-          setSession(parsed.session);
+          const match = parsed.session.checkoutSessionId.match(/^(?:CS|SESS)-([0-9]{6})-/i);
+          const now = new Date();
+          const todayDateStr = getBusinessTodayYMD(now);
+          const [yearStr, monthStr, dayStr] = todayDateStr.split('-');
+          const todayYYMMDD = `${yearStr.slice(-2)}${monthStr}${dayStr}`;
+
+          const sessionCreatedDateStr = parsed.session.sessionCreatedAt
+            ? getBusinessTodayYMD(new Date(parsed.session.sessionCreatedAt))
+            : '';
+          const [cYear, cMonth, cDay] = (sessionCreatedDateStr || '').split('-');
+          const sessionCreatedYYMMDD = `${(cYear || '').slice(-2)}${cMonth || ''}${cDay || ''}`;
+
+          if (match && match[1] === todayYYMMDD && sessionCreatedYYMMDD === todayYYMMDD) {
+            setSession(parsed.session);
+          } else {
+            const freshSession = createCheckoutSession(cleanTerm, store || undefined);
+            setSession(freshSession);
+          }
           setCustomerTypeState(parsed.customerType || 'parchon');
           setCustomerState(parsed.customer || null);
           setItems(Array.isArray(parsed.items) ? parsed.items : []);
@@ -1278,8 +1295,18 @@ export const usePOSCart = (options: UsePOSCartOptions = {}) => {
 
     let activeSession = session;
     const sessionMatch = activeSession.checkoutSessionId.match(/^(?:CS|SESS)-([0-9]{6})-/i);
-    // If active session date is from an older calendar day, auto-rotate to a fresh session for today
-    if (!sessionMatch || sessionMatch[1] !== todayYYMMDD) {
+    const sessionCreatedDateStr = activeSession.sessionCreatedAt
+      ? getBusinessTodayYMD(new Date(activeSession.sessionCreatedAt))
+      : '';
+    const [cYear, cMonth, cDay] = (sessionCreatedDateStr || '').split('-');
+    const sessionCreatedYYMMDD = `${(cYear || '').slice(-2)}${cMonth || ''}${cDay || ''}`;
+
+    // If active session date is from an older calendar day or internally inconsistent, auto-rotate to a fresh session for today
+    if (
+      !sessionMatch ||
+      sessionMatch[1] !== todayYYMMDD ||
+      sessionCreatedYYMMDD !== todayYYMMDD
+    ) {
       activeSession = createCheckoutSession(cleanTerm, store || undefined);
       setSession(activeSession);
     }
