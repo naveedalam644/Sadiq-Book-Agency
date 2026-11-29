@@ -44,7 +44,7 @@ export const PublisherAnalytics: React.FC = () => {
   const [seriesDiscountInputs, setSeriesDiscountInputs] = useState<Record<string, string>>({});
   const [isUpdatingSeries, setIsUpdatingSeries] = useState<Record<string, boolean>>({});
 
-  // Compute dates based on preset in Asia/Karachi
+  // Compute dates based on preset in device local timezone
   useEffect(() => {
     const todayYMD = getBusinessTodayYMD();
     const [y, m1] = todayYMD.split('-').map(Number);

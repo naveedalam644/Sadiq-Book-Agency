@@ -450,7 +450,7 @@ export const processSaleTransaction = async (
     }
     effectiveTerminalId = embeddedTerm;
 
-    // Verify date consistency: sessionCreatedAt must correspond to the session date in business timezone (Asia/Karachi)
+    // Verify date consistency: sessionCreatedAt must correspond to the session date in device local timezone
     const sessionDateObj = new Date(input.sessionCreatedAt);
     const sessionYMD = getBusinessTodayYMD(sessionDateObj);
     const [sYYStr, sMMStr, sDDStr] = sessionYMD.split('-');

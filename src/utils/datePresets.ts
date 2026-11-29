@@ -7,7 +7,7 @@ import type { DateRangePreset, DateRange } from '../types/reports';
 import { formatDate, getBusinessTodayYMD } from './formatters.ts';
 
 /**
- * Formats a Date object to YYYY-MM-DD in Asia/Karachi.
+ * Formats a Date object to YYYY-MM-DD in device local timezone.
  */
 export const formatYMD = (d: Date): string => {
   return getBusinessTodayYMD(d);
