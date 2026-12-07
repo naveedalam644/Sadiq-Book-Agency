@@ -591,6 +591,57 @@ export const matchesProductSearch = (
 };
 
 /**
+ * Rounds unit cost to 6 decimal places internally to prevent premature 2-decimal rounding drift
+ * before multiplying by quantity (e.g. 35 * (1 - 42.5/100) = 20.125 -> 20.125 * 100 = 2012.50).
+ */
+export const roundPurchaseUnitCost = (val: number): number => {
+  const num = Number(val) || 0;
+  if (!isFinite(num) || isNaN(num)) return 0;
+  const res = Math.round((num + Number.EPSILON * Math.max(1, Math.abs(num))) * 1_000_000) / 1_000_000;
+  return res === 0 ? 0 : res;
+};
+
+/**
+ * Rounds extended line totals and invoice totals to 2 decimal places using epsilon-safe rounding.
+ */
+export const roundPurchaseLineTotal = (val: number): number => {
+  const num = Number(val) || 0;
+  if (!isFinite(num) || isNaN(num)) return 0;
+  const res = Math.round((num + Number.EPSILON * Math.max(1, Math.abs(num))) * 100) / 100;
+  return res === 0 ? 0 : res;
+};
+
+/**
+ * Calculates exact discounted unit cost from MRP and publisher discount percentage
+ * using integer-scaled percentage math to avoid floating-point drift.
+ */
+export const calculatePurchaseUnitCost = (mrp: number, discountPercent: number): number => {
+  const m = Math.max(0, Number(mrp) || 0);
+  const disc = Math.max(0, Math.min(100, Number(discountPercent) || 0));
+  if (m === 0) return 0;
+  const remainingPctScaled = Math.round((100 - disc) * 1_000_000);
+  return roundPurchaseUnitCost((m * remainingPctScaled) / 100_000_000);
+};
+
+/**
+ * Calculates purchase invoice subtotal, grand total, and remaining balance from rounded line totals.
+ */
+export const calculatePurchaseInvoiceTotals = (
+  items: Array<Pick<PurchaseItemRow, 'totalCost'>>,
+  discountAmount: number | '' = 0,
+  paidAmount: number | '' = 0
+): { subtotal: number; grandTotal: number; remainingBalance: number } => {
+  const subtotal = roundPurchaseLineTotal(
+    items.reduce((acc, row) => acc + roundPurchaseLineTotal(Number(row.totalCost) || 0), 0)
+  );
+  const disc = Math.max(0, Number(discountAmount) || 0);
+  const grandTotal = roundPurchaseLineTotal(Math.max(0, subtotal - disc));
+  const paid = Math.max(0, Number(paidAmount) || 0);
+  const remainingBalance = roundPurchaseLineTotal(Math.max(0, grandTotal - paid));
+  return { subtotal, grandTotal, remainingBalance };
+};
+
+/**
  * Adds a product to invoice or increments quantity if already present.
  * Strictly prevents accidental duplicate rows.
  */
@@ -607,8 +658,10 @@ export const addOrIncrementPurchaseItem = (
     const existing = { ...updated[existingIndex] };
     const currentQty = typeof existing.quantity === 'number' ? existing.quantity : 1;
     const newQty = currentQty + qty;
-    const unitCost = typeof existing.unitCost === 'number' ? existing.unitCost : (product.costPrice || 0);
-    const newTotal = Math.round(newQty * unitCost * 100) / 100;
+    const unitCost = typeof existing.unitCost === 'number'
+      ? existing.unitCost
+      : roundPurchaseUnitCost(Number(product.costPrice) || 0);
+    const newTotal = roundPurchaseLineTotal(newQty * unitCost);
 
     existing.quantity = newQty;
     existing.unitCost = unitCost;
@@ -628,12 +681,12 @@ export const addOrIncrementPurchaseItem = (
   const mrp = Number(product.retailPrice || product.originalPrice) || 0;
   const defaultPubDisc = typeof product.publisherDiscountPercent === 'number'
     ? product.publisherDiscountPercent
-    : (mrp > 0 ? Math.max(0, Math.round(((mrp - product.costPrice) / mrp) * 1000) / 10) : 0);
+    : (mrp > 0 ? Math.max(0, Math.round(((mrp - product.costPrice) / mrp) * 10000) / 100) : 0);
   const defaultCost = mrp > 0
-    ? Math.round(mrp * (1 - defaultPubDisc / 100) * 100) / 100
-    : (Number(product.costPrice) || 0);
+    ? calculatePurchaseUnitCost(mrp, defaultPubDisc)
+    : roundPurchaseUnitCost(Number(product.costPrice) || 0);
 
-  const totalCost = Math.round(qty * defaultCost * 100) / 100;
+  const totalCost = roundPurchaseLineTotal(qty * defaultCost);
 
   const newItem: PurchaseItemRow = {
     productId: product.id,
@@ -659,7 +712,7 @@ export const addOrIncrementPurchaseItem = (
 
 /**
  * Handles updating Quantity, MRP, Publisher Discount %, Unit Cost (Rate), or Total Amount in an invoice item row.
- * Keeps line totals and unit rates in exact sync.
+ * Retains full unit-cost precision internally and rounds only the final extended line total to 2 decimal places.
  */
 export const updatePurchaseItemField = (
   item: PurchaseItemRow,
@@ -672,42 +725,42 @@ export const updatePurchaseItemField = (
     updated.quantity = value;
     const q = typeof value === 'number' ? value : 0;
     const rate = typeof updated.unitCost === 'number' ? updated.unitCost : 0;
-    updated.totalCost = Math.round(q * rate * 100) / 100;
+    updated.totalCost = roundPurchaseLineTotal(q * rate);
   } else if (field === 'mrp') {
     updated.mrp = value;
     const m = typeof value === 'number' ? value : 0;
     const disc = typeof updated.publisherDiscountPercent === 'number' ? updated.publisherDiscountPercent : 0;
-    const cost = Math.round(m * (1 - disc / 100) * 100) / 100;
+    const cost = calculatePurchaseUnitCost(m, disc);
     updated.unitCost = cost;
     const q = typeof updated.quantity === 'number' ? updated.quantity : 0;
-    updated.totalCost = Math.round(q * cost * 100) / 100;
+    updated.totalCost = roundPurchaseLineTotal(q * cost);
   } else if (field === 'publisherDiscountPercent') {
     updated.publisherDiscountPercent = value;
     const m = typeof updated.mrp === 'number' ? updated.mrp : 0;
     const disc = typeof value === 'number' ? Math.max(0, Math.min(100, value)) : 0;
-    const cost = Math.round(m * (1 - disc / 100) * 100) / 100;
+    const cost = calculatePurchaseUnitCost(m, disc);
     updated.unitCost = cost;
     const q = typeof updated.quantity === 'number' ? updated.quantity : 0;
-    updated.totalCost = Math.round(q * cost * 100) / 100;
+    updated.totalCost = roundPurchaseLineTotal(q * cost);
   } else if (field === 'unitCost') {
     updated.unitCost = value;
     const q = typeof updated.quantity === 'number' ? updated.quantity : 0;
     const rate = typeof value === 'number' ? value : 0;
-    updated.totalCost = Math.round(q * rate * 100) / 100;
+    updated.totalCost = roundPurchaseLineTotal(q * rate);
     const m = typeof updated.mrp === 'number' ? updated.mrp : 0;
     if (m > 0 && typeof value === 'number') {
-      updated.publisherDiscountPercent = Math.max(0, Math.round(((m - value) / m) * 1000) / 10);
+      updated.publisherDiscountPercent = Math.max(0, Math.round(((m - rate) / m) * 10000) / 100);
     }
   } else if (field === 'totalCost') {
-    const total = typeof value === 'number' ? Math.max(0, value) : 0;
+    const total = typeof value === 'number' ? roundPurchaseLineTotal(Math.max(0, value)) : 0;
     updated.totalCost = total;
     const q = typeof updated.quantity === 'number' ? updated.quantity : 0;
     if (q > 0) {
-      const calculatedUnit = Math.round((total / q) * 100) / 100;
+      const calculatedUnit = roundPurchaseUnitCost(total / q);
       updated.unitCost = calculatedUnit;
       const m = typeof updated.mrp === 'number' ? updated.mrp : 0;
       if (m > 0) {
-        updated.publisherDiscountPercent = Math.max(0, Math.round(((m - calculatedUnit) / m) * 1000) / 10);
+        updated.publisherDiscountPercent = Math.max(0, Math.round(((m - calculatedUnit) / m) * 10000) / 100);
       }
     }
   }

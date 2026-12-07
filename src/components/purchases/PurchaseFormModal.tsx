@@ -49,6 +49,7 @@ import {
   matchesProductSearch,
   addOrIncrementPurchaseItem,
   updatePurchaseItemField,
+  calculatePurchaseInvoiceTotals,
   sortProductsByClassSequence,
 } from '../../utils/purchaseFormHelpers';
 
@@ -354,10 +355,14 @@ export const PurchaseFormModal: React.FC<PurchaseFormModalProps> = ({
     seriesList,
   ]);
 
-  // Recalculate financial totals
-  const subtotal = items.reduce((acc, row) => acc + (Number(row.totalCost) || 0), 0);
+  // Recalculate financial totals with 2-decimal precision
   const numDiscount = Number(discountAmount) || 0;
-  const grandTotal = Math.max(0, subtotal - numDiscount);
+  const numPaid = Number(paidAmount) || 0;
+  const { subtotal, grandTotal, remainingBalance } = calculatePurchaseInvoiceTotals(
+    items,
+    numDiscount,
+    numPaid
+  );
 
   // When grandTotal changes and payment is cash, sync paidAmount
   useEffect(() => {
@@ -367,9 +372,6 @@ export const PurchaseFormModal: React.FC<PurchaseFormModalProps> = ({
       setPaidAmount(0);
     }
   }, [grandTotal, paymentMethod]);
-
-  const numPaid = Number(paidAmount) || 0;
-  const remainingBalance = Math.max(0, grandTotal - numPaid);
 
   // Add product or increment quantity if already exists
   const handleSelectProduct = (product: ProductDocument, quantityToAdd = 1) => {

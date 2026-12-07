@@ -29,7 +29,19 @@ import {
   getActiveBatchesForProduct,
 } from './stockBatchService';
 
-const roundMoney = (v: number): number => Math.round((Number(v) || 0) * 100) / 100;
+const roundMoney = (v: number): number => {
+  const num = Number(v) || 0;
+  if (!isFinite(num) || isNaN(num)) return 0;
+  const res = Math.round((num + Number.EPSILON * Math.max(1, Math.abs(num))) * 100) / 100;
+  return res === 0 ? 0 : res;
+};
+
+const roundUnitCost = (v: number): number => {
+  const num = Number(v) || 0;
+  if (!isFinite(num) || isNaN(num)) return 0;
+  const res = Math.round((num + Number.EPSILON * Math.max(1, Math.abs(num))) * 1_000_000) / 1_000_000;
+  return res === 0 ? 0 : res;
+};
 
 export interface PurchaseFilters {
   supplierId?: string | 'all';
@@ -114,26 +126,36 @@ export const createPurchaseTransaction = async (
 
   const now = new Date().toISOString();
   const purchaseRef = doc(collection(db, 'purchases'));
-  const remainingBalance = Math.max(0, input.grandTotal - (Number(input.paidAmount) || 0));
+  const normalizedItems = input.items.map((it) => {
+    const qty = Number(it.quantity);
+    const unitCost = roundUnitCost(Number(it.unitCost));
+    const totalCost = roundMoney(it.totalCost !== undefined ? Number(it.totalCost) : qty * unitCost);
+    return {
+      productId: it.productId,
+      productName: it.productName,
+      quantity: qty,
+      mrp: it.mrp !== undefined ? Number(it.mrp) : undefined,
+      publisherDiscountPercent: it.publisherDiscountPercent !== undefined ? Number(it.publisherDiscountPercent) : undefined,
+      unitCost,
+      totalCost,
+    };
+  });
+  const subtotal = roundMoney(normalizedItems.reduce((sum, it) => sum + it.totalCost, 0));
+  const discountAmt = roundMoney(Number(input.discountAmount) || 0);
+  const grandTotal = roundMoney(Math.max(0, subtotal - discountAmt));
+  const paidAmt = roundMoney(Number(input.paidAmount) || 0);
+  const remainingBalance = roundMoney(Math.max(0, grandTotal - paidAmt));
 
   const purchaseDoc: PurchaseDocument = {
     id: purchaseRef.id,
     purchaseInvoiceNo: cleanInvoiceNo,
     supplierId: input.supplierId,
     supplierName: input.supplierName,
-    items: input.items.map((it) => ({
-      productId: it.productId,
-      productName: it.productName,
-      quantity: Number(it.quantity),
-      mrp: it.mrp !== undefined ? Number(it.mrp) : undefined,
-      publisherDiscountPercent: it.publisherDiscountPercent !== undefined ? Number(it.publisherDiscountPercent) : undefined,
-      unitCost: Number(it.unitCost),
-      totalCost: Number(it.totalCost),
-    })),
-    subtotal: Number(input.subtotal),
-    discountAmount: Number(input.discountAmount) || 0,
-    grandTotal: Number(input.grandTotal),
-    paidAmount: Number(input.paidAmount) || 0,
+    items: normalizedItems,
+    subtotal,
+    discountAmount: discountAmt,
+    grandTotal,
+    paidAmount: paidAmt,
     remainingBalance,
     paymentMethod: input.paymentMethod,
     purchaseDate: input.purchaseDate || now.split('T')[0],
@@ -211,7 +233,10 @@ export const createPurchaseTransaction = async (
       if (!wasLow && isNowLow) lowStockDelta += 1;
 
       totalQtyAdded += Number(item.quantity);
-      totalValueAdded += Number(item.quantity) * Number(item.unitCost);
+      const lineTotal = roundMoney(
+        item.totalCost !== undefined ? Number(item.totalCost) : Number(item.quantity) * Number(item.unitCost)
+      );
+      totalValueAdded = roundMoney(totalValueAdded + lineTotal);
 
       const lineMrp = item.mrp !== undefined ? Number(item.mrp) : (prodEntry.doc.retailPrice || Number(item.unitCost));
       const linePubDisc = item.publisherDiscountPercent !== undefined ? Number(item.publisherDiscountPercent) : 0;
@@ -254,6 +279,7 @@ export const createPurchaseTransaction = async (
       // Create distinct FIFO stock intake batch for this purchase line
       const batchId = getStockBatchId(purchaseRef.id, item.productId);
       const batchRef = doc(db!, STOCK_BATCHES_COLLECTION, batchId);
+      const batchUnitCost = roundUnitCost(Number(item.unitCost));
       const batchDoc: StockBatchDocument = {
         id: batchId,
         productId: item.productId,
@@ -265,8 +291,8 @@ export const createPurchaseTransaction = async (
         remainingQuantity: Number(item.quantity),
         mrp: lineMrp,
         publisherDiscountPercent: linePubDisc,
-        unitCost: Number(item.unitCost),
-        totalCost: Number(item.totalCost),
+        unitCost: batchUnitCost,
+        totalCost: lineTotal,
         batchType: 'purchase',
         createdAt: now,
         updatedAt: now,
@@ -276,7 +302,7 @@ export const createPurchaseTransaction = async (
       // Update product currentStock and latest costPrice (default quote for subsequent views, does NOT rewrite old batches)
       transaction.update(prodEntry.ref, {
         currentStock: newStock,
-        costPrice: Number(item.unitCost),
+        costPrice: batchUnitCost,
         isLowStock: isNowLow,
         updatedAt: now,
       });
@@ -303,7 +329,7 @@ export const createPurchaseTransaction = async (
     if (supRef && supplierSnap && supplierSnap.exists()) {
       const currentSupBal = Number(supplierSnap.data().currentBalance || 0);
       transaction.update(supRef, {
-        currentBalance: currentSupBal + remainingBalance,
+        currentBalance: roundMoney(currentSupBal + remainingBalance),
       });
     }
 
@@ -504,9 +530,27 @@ export const updatePurchaseTransaction = async (
     throw new Error('Invoice / Bill reference number is required.');
   }
 
+  const normalizedEditItems = input.items.map((it) => {
+    const qty = Number(it.quantity);
+    const unitCost = roundUnitCost(Number(it.unitCost));
+    const totalCost = roundMoney(it.totalCost !== undefined ? Number(it.totalCost) : qty * unitCost);
+    return {
+      productId: it.productId,
+      productName: it.productName,
+      quantity: qty,
+      mrp: it.mrp !== undefined ? Number(it.mrp) : undefined,
+      publisherDiscountPercent: it.publisherDiscountPercent !== undefined ? Number(it.publisherDiscountPercent) : undefined,
+      unitCost,
+      totalCost,
+    };
+  });
+  const editSubtotal = roundMoney(normalizedEditItems.reduce((sum, it) => sum + it.totalCost, 0));
+  const editDiscountAmt = roundMoney(Number(input.discountAmount) || 0);
+  const editGrandTotal = roundMoney(Math.max(0, editSubtotal - editDiscountAmt));
+  const editPaidAmt = roundMoney(Number(input.paidAmount) || 0);
   const purchaseRef = doc(db, 'purchases', purchaseId);
   const now = new Date().toISOString();
-  const newRemainingBalance = Math.max(0, Number(input.grandTotal) - (Number(input.paidAmount) || 0));
+  const newRemainingBalance = roundMoney(Math.max(0, editGrandTotal - editPaidAmt));
 
   let finalPurchaseDoc: PurchaseDocument | null = null;
 
@@ -576,24 +620,27 @@ export const updatePurchaseTransaction = async (
       {
         qty: number;
         unitCost: number;
+        totalCost: number;
         mrp?: number;
         pubDisc?: number;
-        item: (typeof input.items)[0];
+        item: (typeof normalizedEditItems)[0];
       }
     >();
-    for (const it of input.items) {
+    for (const it of normalizedEditItems) {
       const prev = newItemMap.get(it.productId) || {
         qty: 0,
-        unitCost: Number(it.unitCost),
-        mrp: it.mrp !== undefined ? Number(it.mrp) : undefined,
-        pubDisc: it.publisherDiscountPercent !== undefined ? Number(it.publisherDiscountPercent) : undefined,
+        unitCost: it.unitCost,
+        totalCost: 0,
+        mrp: it.mrp,
+        pubDisc: it.publisherDiscountPercent,
         item: it,
       };
       newItemMap.set(it.productId, {
-        qty: prev.qty + Number(it.quantity),
-        unitCost: Number(it.unitCost),
-        mrp: it.mrp !== undefined ? Number(it.mrp) : prev.mrp,
-        pubDisc: it.publisherDiscountPercent !== undefined ? Number(it.publisherDiscountPercent) : prev.pubDisc,
+        qty: prev.qty + it.quantity,
+        unitCost: it.unitCost,
+        totalCost: roundMoney(prev.totalCost + it.totalCost),
+        mrp: it.mrp !== undefined ? it.mrp : prev.mrp,
+        pubDisc: it.publisherDiscountPercent !== undefined ? it.publisherDiscountPercent : prev.pubDisc,
         item: it,
       });
     }
@@ -648,7 +695,7 @@ export const updatePurchaseTransaction = async (
           mrp: lineMrp,
           publisherDiscountPercent: lineDisc,
           unitCost: newEntry.unitCost,
-          totalCost: roundMoney(newQty * newEntry.unitCost),
+          totalCost: newEntry.totalCost,
           batchType: 'purchase',
           createdAt: oldDoc.createdAt || now,
           updatedAt: now,
@@ -680,9 +727,9 @@ export const updatePurchaseTransaction = async (
     }
 
     // Value delta
-    const oldTotalCost = oldDoc.items.reduce((s, it) => s + it.totalCost, 0);
-    const newTotalCost = input.items.reduce((s, it) => s + Number(it.totalCost), 0);
-    totalValDelta = newTotalCost - oldTotalCost;
+    const oldTotalCost = roundMoney(oldDoc.items.reduce((s, it) => s + Number(it.totalCost || 0), 0));
+    const newTotalCost = editSubtotal;
+    totalValDelta = roundMoney(newTotalCost - oldTotalCost);
 
     // Supplier balance adjustments
     const oldRemaining = Number(oldDoc.remainingBalance || 0);
@@ -692,7 +739,7 @@ export const updatePurchaseTransaction = async (
         const curSupBal = Number(oldSupSnap.data().currentBalance || 0);
         const deltaBal = newRemainingBalance - oldRemaining;
         transaction.update(oldSupRef, {
-          currentBalance: Math.max(0, curSupBal + deltaBal),
+          currentBalance: roundMoney(Math.max(0, curSupBal + deltaBal)),
           updatedAt: now,
         });
       }
@@ -701,14 +748,14 @@ export const updatePurchaseTransaction = async (
       if (oldSupRef && oldSupSnap && oldSupSnap.exists()) {
         const curOldBal = Number(oldSupSnap.data().currentBalance || 0);
         transaction.update(oldSupRef, {
-          currentBalance: Math.max(0, curOldBal - oldRemaining),
+          currentBalance: roundMoney(Math.max(0, curOldBal - oldRemaining)),
           updatedAt: now,
         });
       }
       if (newSupRef && newSupSnap && newSupSnap.exists()) {
         const curNewBal = Number(newSupSnap.data().currentBalance || 0);
         transaction.update(newSupRef, {
-          currentBalance: curNewBal + newRemainingBalance,
+          currentBalance: roundMoney(curNewBal + newRemainingBalance),
           updatedAt: now,
         });
       }
@@ -730,19 +777,11 @@ export const updatePurchaseTransaction = async (
       purchaseInvoiceNo: cleanInvoiceNo,
       supplierId: input.supplierId,
       supplierName: input.supplierName,
-      items: input.items.map((it) => ({
-        productId: it.productId,
-        productName: it.productName,
-        quantity: Number(it.quantity),
-        mrp: it.mrp !== undefined ? Number(it.mrp) : undefined,
-        publisherDiscountPercent: it.publisherDiscountPercent !== undefined ? Number(it.publisherDiscountPercent) : undefined,
-        unitCost: Number(it.unitCost),
-        totalCost: Number(it.totalCost),
-      })),
-      subtotal: Number(input.subtotal),
-      discountAmount: Number(input.discountAmount) || 0,
-      grandTotal: Number(input.grandTotal),
-      paidAmount: Number(input.paidAmount) || 0,
+      items: normalizedEditItems,
+      subtotal: editSubtotal,
+      discountAmount: editDiscountAmt,
+      grandTotal: editGrandTotal,
+      paidAmount: editPaidAmt,
       remainingBalance: newRemainingBalance,
       paymentMethod: input.paymentMethod,
       purchaseDate: input.purchaseDate || oldDoc.purchaseDate,
