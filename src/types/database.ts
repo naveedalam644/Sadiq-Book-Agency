@@ -27,6 +27,7 @@ export interface CustomerSubAccount {
   phone?: string;
   address?: string;
   city?: string;
+  openingBalance?: number; // Opening balance transferred from physical Paper Khata
   createdAt: string;
 }
 
@@ -396,11 +397,18 @@ export interface SaleDocument {
   lastReturnNo?: string;
   returnedAt?: string;
   editHistory?: Array<{
+    editSessionId?: string;
     editedAt: string;
     editedByUserId?: string;
     editedByEmail?: string;
     oldGrandTotal: number;
     newGrandTotal: number;
+    changedItems?: Array<{
+      productId: string;
+      productName: string;
+      oldQty: number;
+      newQty: number;
+    }>;
     reason?: string;
   }>;
   createdAt: string;

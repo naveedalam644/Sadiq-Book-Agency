@@ -6,6 +6,7 @@ import {
   setDoc,
   updateDoc,
   deleteDoc,
+  runTransaction,
   query,
   where,
   limit,
@@ -14,9 +15,15 @@ import {
   type DocumentData,
 } from 'firebase/firestore';
 import { db } from '../config/firebase';
-import type { CustomerDocument, CustomerType, CustomerSubAccount } from '../types/database';
+import type {
+  CustomerDocument,
+  CustomerType,
+  CustomerSubAccount,
+  CustomerLedgerDocument,
+} from '../types/database';
 import { logAuditEvent } from './auditService';
 import { setCustomerOpeningBalanceTransaction } from './ledgerService';
+import { getBusinessTodayYMD } from '../utils/formatters';
 import {
   generatePortalCode,
   generateDefaultPortalPin,
@@ -424,39 +431,114 @@ export const addCustomerSubAccount = async (
     phone?: string;
     address?: string;
     city?: string;
+    openingBalance?: number;
   },
   userId = 'system',
   userEmail = 'admin@sadiqbookagency.com'
 ): Promise<CustomerSubAccount> => {
   if (!db || !customerId) throw new Error('Firestore not initialized or invalid customer ID');
 
-  const customer = await getCustomerById(customerId);
-  if (!customer) throw new Error('Customer not found');
+  const cleanName = subAccount.name.trim();
+  if (!cleanName) throw new Error('Sub-Shop name is required');
+
+  const openingBal = Math.round((Number(subAccount.openingBalance) || 0) * 100) / 100;
+  const now = new Date().toISOString();
+  const dateStr = getBusinessTodayYMD();
 
   const newSubAccount: CustomerSubAccount = {
     id: `sub_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`,
-    name: subAccount.name.trim(),
+    name: cleanName,
     contactPerson: subAccount.contactPerson?.trim() || undefined,
     phone: subAccount.phone?.trim() || undefined,
     address: subAccount.address?.trim() || undefined,
     city: subAccount.city?.trim() || undefined,
-    createdAt: new Date().toISOString(),
+    ...(openingBal !== 0 ? { openingBalance: openingBal } : {}),
+    createdAt: now,
   };
 
-  const existingSubAccounts = Array.isArray(customer.subAccounts) ? customer.subAccounts : [];
-  const updatedSubAccounts = [...existingSubAccounts, newSubAccount];
+  let customerNameForLog = customerId;
+  let updatedParentBalance: number | undefined;
 
-  const docRef = doc(db, 'customers', customerId);
-  await updateDoc(docRef, {
-    subAccounts: updatedSubAccounts,
-    updatedAt: new Date().toISOString(),
-  });
+  if (openingBal !== 0) {
+    const custRef = doc(db, 'customers', customerId);
+    const ledgerRef = doc(db, 'customerLedger', `OPENING_SUB_${newSubAccount.id}`);
+
+    await runTransaction(db, async (transaction) => {
+      const custSnap = await transaction.get(custRef);
+      if (!custSnap.exists()) throw new Error('Customer not found');
+
+      const existingLedgerSnap = await transaction.get(ledgerRef);
+      if (existingLedgerSnap.exists()) {
+        throw new Error(`Opening Paper Khata entry for sub-shop "${cleanName}" already exists.`);
+      }
+
+      const customerData = custSnap.data() as CustomerDocument;
+      customerNameForLog = customerData.name;
+      const existingSubAccounts = Array.isArray(customerData.subAccounts) ? customerData.subAccounts : [];
+      const updatedSubAccounts = [...existingSubAccounts, newSubAccount];
+
+      const prevBalance = Number(customerData.currentBalance) || 0;
+      const newBalance = Math.round((prevBalance + openingBal) * 100) / 100;
+      updatedParentBalance = newBalance;
+
+      transaction.update(custRef, {
+        subAccounts: updatedSubAccounts,
+        currentBalance: newBalance,
+        updatedAt: now,
+      });
+
+      const openingLedgerEntry: CustomerLedgerDocument = {
+        id: ledgerRef.id,
+        customerId,
+        customerName: customerData.shopName || customerData.name,
+        entryType: openingBal >= 0 ? 'debit' : 'credit',
+        subAccountId: newSubAccount.id,
+        subAccountName: newSubAccount.name,
+        description: `Opening Balance (Paper Khata Transfer) — ${newSubAccount.name}`,
+        amount: Math.abs(openingBal),
+        runningBalance: newBalance,
+        recordedByUserId: userId,
+        recordedByEmail: userEmail,
+        date: dateStr,
+        createdAt: now,
+      };
+      transaction.set(ledgerRef, openingLedgerEntry);
+    });
+  } else {
+    const customer = await getCustomerById(customerId);
+    if (!customer) throw new Error('Customer not found');
+    customerNameForLog = customer.name;
+
+    const existingSubAccounts = Array.isArray(customer.subAccounts) ? customer.subAccounts : [];
+    const updatedSubAccounts = [...existingSubAccounts, newSubAccount];
+
+    const docRef = doc(db, 'customers', customerId);
+    await updateDoc(docRef, {
+      subAccounts: updatedSubAccounts,
+      updatedAt: now,
+    });
+  }
+
   invalidateCustomerCache();
+
+  if (openingBal !== 0) {
+    try {
+      const { invalidateFinancialReportsCache } = await import('./financialReportService');
+      invalidateFinancialReportsCache();
+    } catch {
+      // Non-blocking fallback for non-browser test runners
+    }
+    syncCustomerPortal(customerId).catch((portalErr) =>
+      console.warn('Sub-account opening balance portal sync notice:', portalErr)
+    );
+  }
 
   await logAuditEvent(
     'ADD_SUB_ACCOUNT',
     'customers',
-    `Added sub-account "${newSubAccount.name}" for customer: ${customer.name}`,
+    openingBal !== 0
+      ? `Added sub-account "${newSubAccount.name}" with Paper Khata opening balance PKR ${openingBal} (new wholesaler balance: PKR ${updatedParentBalance}) for customer: ${customerNameForLog}`
+      : `Added sub-account "${newSubAccount.name}" for customer: ${customerNameForLog}`,
     customerId,
     userId,
     userEmail

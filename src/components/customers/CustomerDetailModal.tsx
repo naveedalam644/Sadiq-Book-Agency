@@ -108,6 +108,7 @@ export const CustomerDetailModal: React.FC<CustomerDetailModalProps> = ({
   const [subContact, setSubContact] = useState('');
   const [subPhone, setSubPhone] = useState('');
   const [subCity, setSubCity] = useState('');
+  const [subOpeningBalance, setSubOpeningBalance] = useState<number | ''>(0);
   const [isSavingSub, setIsSavingSub] = useState(false);
   const [deletingSubId, setDeletingSubId] = useState<string | null>(null);
 
@@ -118,6 +119,7 @@ export const CustomerDetailModal: React.FC<CustomerDetailModalProps> = ({
     try {
       const activeUid = currentUser?.uid || 'admin';
       const activeEmail = currentUser?.email || 'admin@sadiqbookagency.com';
+      const openingVal = subOpeningBalance !== '' ? Number(subOpeningBalance) || 0 : 0;
       const newSub = await addCustomerSubAccount(
         customer.id,
         {
@@ -125,18 +127,28 @@ export const CustomerDetailModal: React.FC<CustomerDetailModalProps> = ({
           contactPerson: subContact.trim() || undefined,
           phone: subPhone.trim() || undefined,
           city: subCity.trim() || undefined,
+          openingBalance: openingVal,
         },
         activeUid,
         activeEmail
       );
       if (!customer.subAccounts) customer.subAccounts = [];
       customer.subAccounts.push(newSub);
-      toastSuccess(`Sub-shop "${newSub.name}" added successfully.`);
+      if (openingVal !== 0) {
+        customer.currentBalance = Math.round(((Number(customer.currentBalance) || 0) + openingVal) * 100) / 100;
+        await loadCustomerDetails();
+      }
+      toastSuccess(
+        openingVal !== 0
+          ? `Sub-shop "${newSub.name}" added with Paper Khata opening balance (${formatCurrency(openingVal)}).`
+          : `Sub-shop "${newSub.name}" added successfully.`
+      );
       setIsAddSubModalOpen(false);
       setSubName('');
       setSubContact('');
       setSubPhone('');
       setSubCity('');
+      setSubOpeningBalance(0);
     } catch (err: any) {
       toastError(err?.message || 'Failed to add sub-shop');
     } finally {
@@ -194,6 +206,7 @@ export const CustomerDetailModal: React.FC<CustomerDetailModalProps> = ({
   const [inlineSubContact, setInlineSubContact] = useState('');
   const [inlineSubPhone, setInlineSubPhone] = useState('');
   const [inlineSubCity, setInlineSubCity] = useState('');
+  const [inlineSubOpeningBalance, setInlineSubOpeningBalance] = useState<number | ''>(0);
   const [isSavingInlineSub, setIsSavingInlineSub] = useState(false);
 
   const handleOpenEditInvoice = (sale: SaleDocument) => {
@@ -206,6 +219,7 @@ export const CustomerDetailModal: React.FC<CustomerDetailModalProps> = ({
     setInlineSubContact('');
     setInlineSubPhone('');
     setInlineSubCity('');
+    setInlineSubOpeningBalance(0);
     setEditItemError(null);
     setIsAddingItemToEdit(false);
     setProductSearchTerm('');
@@ -231,6 +245,9 @@ export const CustomerDetailModal: React.FC<CustomerDetailModalProps> = ({
         sku: it.sku,
         classification: it.classification,
         isDiscountEligible: it.isDiscountEligible,
+        publisherName: it.publisherName,
+        seriesName: it.seriesName,
+        targetClass: it.targetClass,
         quantity: q,
         unitPrice: unitP,
         originalPrice: it.originalPrice ?? unitP,
@@ -433,6 +450,7 @@ export const CustomerDetailModal: React.FC<CustomerDetailModalProps> = ({
     try {
       const activeUid = currentUser?.uid || 'admin';
       const activeEmail = currentUser?.email || 'admin@sadiqbookagency.com';
+      const openingVal = inlineSubOpeningBalance !== '' ? Number(inlineSubOpeningBalance) || 0 : 0;
       const newSub = await addCustomerSubAccount(
         customer.id,
         {
@@ -440,18 +458,24 @@ export const CustomerDetailModal: React.FC<CustomerDetailModalProps> = ({
           contactPerson: inlineSubContact.trim() || undefined,
           phone: inlineSubPhone.trim() || undefined,
           city: inlineSubCity.trim() || undefined,
+          openingBalance: openingVal,
         },
         activeUid,
         activeEmail
       );
       if (!customer.subAccounts) customer.subAccounts = [];
       customer.subAccounts.push(newSub);
+      if (openingVal !== 0) {
+        customer.currentBalance = Math.round(((Number(customer.currentBalance) || 0) + openingVal) * 100) / 100;
+        await loadCustomerDetails();
+      }
       setEditSubAccountId(newSub.id);
       setIsAddingNewSubInline(false);
       setInlineSubName('');
       setInlineSubContact('');
       setInlineSubPhone('');
       setInlineSubCity('');
+      setInlineSubOpeningBalance(0);
       toastSuccess(`Sub-shop "${newSub.name}" added and assigned.`);
     } catch (err: any) {
       toastError(err?.message || 'Failed to add sub-shop');
@@ -990,9 +1014,20 @@ export const CustomerDetailModal: React.FC<CustomerDetailModalProps> = ({
               <div className="p-3 bg-rose-50/60 border border-rose-200 rounded-xl">
                 <span className="text-[10px] font-bold uppercase text-rose-700 block">Remaining Debt on Sub-Shops</span>
                 <span className="text-lg font-black text-rose-900 block mt-0.5">
-                  {formatCurrency(invoices.filter((i) => Boolean(i.sale.subAccountId)).reduce((sum, i) => sum + (i.remainingBalance || 0), 0))}
+                  {formatCurrency(
+                    Math.round(
+                      (invoices
+                        .filter((i) => Boolean(i.sale.subAccountId))
+                        .reduce((sum, i) => sum + (i.remainingBalance || 0), 0) +
+                        (customer.subAccounts || []).reduce(
+                          (sum, sub) => sum + (Number(sub.openingBalance) || 0),
+                          0
+                        )) *
+                        100
+                    ) / 100
+                  )}
                 </span>
-                <span className="text-[10px] text-rose-600">Included in main wholesaler balance</span>
+                <span className="text-[10px] text-rose-600">Included in main wholesaler balance (invoices + Paper Khata)</span>
               </div>
             </div>
 
@@ -1022,12 +1057,18 @@ export const CustomerDetailModal: React.FC<CustomerDetailModalProps> = ({
                       customer.subAccounts.map((sub) => {
                         const subInvs = invoices.filter((i) => i.sale.subAccountId === sub.id);
                         const billedTotal = subInvs.reduce((sum, i) => sum + (i.sale.grandTotal || 0), 0);
-                        const debtTotal = subInvs.reduce((sum, i) => sum + (i.remainingBalance || 0), 0);
+                        const openingBal = Number(sub.openingBalance) || 0;
+                        const debtTotal = Math.round((subInvs.reduce((sum, i) => sum + (i.remainingBalance || 0), 0) + openingBal) * 100) / 100;
                         return (
                           <tr key={sub.id} className="hover:bg-slate-50/50 transition">
                             <td className="px-3 py-2.5">
                               <span className="font-bold text-slate-900 block">{sub.name}</span>
                               <span className="font-mono text-[10px] text-slate-400">ID: {sub.id}</span>
+                              {openingBal !== 0 && (
+                                <span className="mt-1 inline-block px-1.5 py-0.5 rounded bg-amber-50 border border-amber-200 text-amber-900 text-[9.5px] font-semibold">
+                                  Opening Paper Khata: {formatCurrency(openingBal)}
+                                </span>
+                              )}
                             </td>
                             <td className="px-3 py-2.5 text-slate-600">
                               <span className="font-medium text-slate-800 block">{sub.contactPerson || '—'}</span>
@@ -1558,6 +1599,28 @@ export const CustomerDetailModal: React.FC<CustomerDetailModalProps> = ({
               value={subCity}
               onChange={(e) => setSubCity(e.target.value)}
             />
+            <div className="p-3 bg-amber-50/70 border border-amber-200 rounded-xl">
+              <div className="flex items-center justify-between mb-1.5">
+                <label className="text-xs font-bold text-amber-900">
+                  Opening Balance from Paper Khata (Optional)
+                </label>
+                <span className="text-[10px] text-amber-700 font-medium">
+                  Positive = Udhaar debt; Negative = Advance
+                </span>
+              </div>
+              <Input
+                type="number"
+                step="any"
+                placeholder="0.00"
+                value={subOpeningBalance}
+                onChange={(e) =>
+                  setSubOpeningBalance(e.target.value === '' ? '' : parseFloat(e.target.value))
+                }
+              />
+              <p className="text-[10px] text-amber-800/80 mt-1 italic">
+                * If entered, an opening Paper Khata ledger entry will be logged for this sub-shop and added to the wholesaler balance.
+              </p>
+            </div>
             <div className="flex items-center justify-end gap-2 pt-2 border-t border-slate-200">
               <Button
                 type="button"
@@ -1903,6 +1966,23 @@ export const CustomerDetailModal: React.FC<CustomerDetailModalProps> = ({
                       placeholder="e.g. 0300-1234567"
                       value={inlineSubPhone}
                       onChange={(e) => setInlineSubPhone(e.target.value)}
+                    />
+                  </div>
+                  <div className="p-2.5 bg-amber-50/80 border border-amber-200 rounded-lg">
+                    <div className="flex items-center justify-between mb-1">
+                      <label className="text-[11px] font-bold text-amber-900">
+                        Opening Balance from Paper Khata (Optional)
+                      </label>
+                      <span className="text-[10px] text-amber-700">Positive = Udhaar; Negative = Advance</span>
+                    </div>
+                    <Input
+                      type="number"
+                      step="any"
+                      placeholder="0.00"
+                      value={inlineSubOpeningBalance}
+                      onChange={(e) =>
+                        setInlineSubOpeningBalance(e.target.value === '' ? '' : parseFloat(e.target.value))
+                      }
                     />
                   </div>
                   <div className="flex justify-end">

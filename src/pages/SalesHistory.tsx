@@ -12,6 +12,8 @@ import {
   Wallet,
   CreditCard,
   Calendar,
+  Edit2,
+  History,
 } from 'lucide-react';
 import { WhatsAppIcon } from '../components/common/WhatsAppIcon';
 import {
@@ -24,6 +26,7 @@ import {
 import { getCustomerById } from '../services/customerService';
 import { getInvoiceDueStatus } from '../services/dueDateService';
 import { EditDueDateModal } from '../components/sales/EditDueDateModal';
+import { EditSaleInvoiceModal } from '../components/sales/EditSaleInvoiceModal';
 import type {
   SaleDocument,
   SaleReturnDocument,
@@ -35,7 +38,7 @@ import type {
 import { A4InvoiceModal } from '../components/pos/A4InvoiceModal';
 import { WhatsAppMessageModal } from '../components/common/WhatsAppMessageModal';
 import { buildInvoiceWhatsAppMessage, buildSalesReturnWhatsAppMessage } from '../utils/whatsappTemplates';
-import { compareSalesNewestFirst, formatInvoiceDisplay, formatInvoiceDisplayDateTime, getInvoiceBusinessDate } from '../utils/formatters';
+import { compareSalesNewestFirst, formatDateTime12, formatInvoiceDisplay, formatInvoiceDisplayDateTime, getInvoiceBusinessDate } from '../utils/formatters';
 import { useAuth } from '../hooks/useAuth';
 
 export const SalesHistory: React.FC = () => {
@@ -62,6 +65,7 @@ export const SalesHistory: React.FC = () => {
   const [isReceiptModalOpen, setIsReceiptModalOpen] = useState(false);
   const [receiptSale, setReceiptSale] = useState<SaleDocument | null>(null);
   const [dueDateSale, setDueDateSale] = useState<SaleDocument | null>(null);
+  const [editingSale, setEditingSale] = useState<SaleDocument | null>(null);
 
   // Return Workflow State
   const [returnSummariesMap, setReturnSummariesMap] = useState<Record<string, SaleReturnSummaryDocument>>({});
@@ -572,6 +576,17 @@ export const SalesHistory: React.FC = () => {
                           <Eye className="w-4 h-4" />
                         </button>
 
+                        {isAdmin && !hasReturn && (
+                          <button
+                            type="button"
+                            onClick={() => setEditingSale(sale)}
+                            className="p-1.5 text-amber-600 hover:text-amber-800 hover:bg-amber-50 rounded-lg transition-colors cursor-pointer"
+                            title="Edit Invoice Items & Quantities (Admin Only)"
+                          >
+                            <Edit2 className="w-4 h-4" />
+                          </button>
+                        )}
+
                         {(sale.balanceAddedToCredit > 0 || sale.paymentMethod === 'credit') && isAdmin && (
                           <button
                             type="button"
@@ -818,10 +833,43 @@ export const SalesHistory: React.FC = () => {
                     <div>Reason: <span className="italic">{selectedSale.dueDateOverride.reason}</span></div>
                   </div>
                 )}
+                {Array.isArray(selectedSale.editHistory) && selectedSale.editHistory.length > 0 && (
+                  <div className="mt-2 p-2.5 bg-blue-50 border border-blue-200 rounded-lg text-[11px] text-blue-950 space-y-1">
+                    <div className="font-bold flex items-center gap-1">
+                      <History className="w-3.5 h-3.5 text-blue-700" />
+                      <span>Invoice Correction History ({selectedSale.editHistory.length}):</span>
+                    </div>
+                    {selectedSale.editHistory.map((h, i) => (
+                      <div key={i} className="border-t border-blue-200/70 pt-1">
+                        <div>
+                          <strong>{formatDateTime12(h.editedAt)}</strong> by {h.editedByEmail || h.editedByUserId || 'Admin'} — PKR {h.oldGrandTotal.toFixed(2)} → PKR {h.newGrandTotal.toFixed(2)}
+                        </div>
+                        {h.reason && <div className="italic text-blue-800">{h.reason}</div>}
+                      </div>
+                    ))}
+                  </div>
+                )}
               </div>
             </div>
 
             <div className="px-6 py-3 bg-slate-50 border-t border-slate-200 flex justify-end gap-2">
+              {isAdmin &&
+                selectedSale.returnStatus !== 'full' &&
+                selectedSale.returnStatus !== 'partial' &&
+                !(selectedSale.totalReturnedAmount && selectedSale.totalReturnedAmount > 0) &&
+                !returnSummariesMap[selectedSale.invoiceNo]?.totalRefundedAmount && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setIsDetailModalOpen(false);
+                      setEditingSale(selectedSale);
+                    }}
+                    className="px-4 py-2 bg-amber-600 hover:bg-amber-700 text-white font-bold text-xs rounded-lg flex items-center gap-1.5 shadow-sm transition-all cursor-pointer"
+                  >
+                    <Edit2 className="w-4 h-4" />
+                    <span>Edit Invoice</span>
+                  </button>
+                )}
               <button
                 type="button"
                 onClick={() => {
@@ -1142,6 +1190,24 @@ export const SalesHistory: React.FC = () => {
         isOpen={isReceiptModalOpen}
         onClose={() => setIsReceiptModalOpen(false)}
         sale={receiptSale}
+      />
+
+      {/* Admin Edit Invoice Items & Quantities Modal */}
+      <EditSaleInvoiceModal
+        isOpen={Boolean(editingSale)}
+        onClose={() => setEditingSale(null)}
+        sale={editingSale}
+        onSuccess={(updatedSale) => {
+          setSales((prev) =>
+            prev.map((s) => (s.id === updatedSale.id ? updatedSale : s))
+          );
+          if (selectedSale?.id === updatedSale.id) {
+            setSelectedSale(updatedSale);
+          }
+          setReturnSuccessMessage(
+            `Invoice ${formatInvoiceDisplay(updatedSale.invoiceNo)} updated! New Grand Total: PKR ${updatedSale.grandTotal.toFixed(2)}. Stock (FIFO) & Khata synchronized.`
+          );
+        }}
       />
 
       {/* Admin Edit Due Date Modal */}

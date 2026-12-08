@@ -1,0 +1,633 @@
+import React, { useState, useEffect, useMemo } from 'react';
+import {
+  AlertTriangle,
+  Building2,
+  Calendar,
+  FileText,
+  History,
+  Package,
+  Plus,
+  RefreshCw,
+  Trash2,
+} from 'lucide-react';
+import { Modal } from '../common/Modal';
+import { Input } from '../common/Input';
+import { Button } from '../common/Button';
+import type {
+  CustomerDiscountDocument,
+  CustomerDocument,
+  ProductDocument,
+  SaleDocument,
+} from '../../types/database';
+import {
+  updateSaleInvoiceTransaction,
+  type UpdateSaleInvoiceItemInput,
+} from '../../services/saleService';
+import { getCustomerById } from '../../services/customerService';
+import { getCustomerDiscountsPaginated } from '../../services/discountService';
+import { getProductsPaginated } from '../../services/productService';
+import { formatCurrency, formatDateTime12, formatInvoiceDisplay } from '../../utils/formatters';
+import {
+  buildEditableItemFromProduct,
+  computeEditedInvoiceTotals,
+  mapSaleItemToEditable,
+  updateEditableInvoiceItem,
+} from '../../utils/invoiceEditHelpers';
+import { useAuth } from '../../hooks/useAuth';
+
+export interface EditSaleInvoiceModalProps {
+  isOpen: boolean;
+  onClose: () => void;
+  sale: SaleDocument | null;
+  onSuccess: (updatedSale: SaleDocument) => void;
+}
+
+export const EditSaleInvoiceModal: React.FC<EditSaleInvoiceModalProps> = ({
+  isOpen,
+  onClose,
+  sale,
+  onSuccess,
+}) => {
+  const { currentUser } = useAuth();
+
+  const [editItems, setEditItems] = useState<UpdateSaleInvoiceItemInput[]>([]);
+  const [customer, setCustomer] = useState<CustomerDocument | null>(null);
+  const [customerDiscounts, setCustomerDiscounts] = useState<CustomerDiscountDocument[]>([]);
+  const [editSubAccountId, setEditSubAccountId] = useState<string>('');
+  const [editDueDate, setEditDueDate] = useState<string>('');
+  const [editNotes, setEditNotes] = useState<string>('');
+  const [editReason, setEditReason] = useState<string>('');
+  const [editSessionId, setEditSessionId] = useState<string>('');
+
+  const [isAddingItem, setIsAddingItem] = useState(false);
+  const [replacingRowIndex, setReplacingRowIndex] = useState<number | null>(null);
+  const [productSearchTerm, setProductSearchTerm] = useState('');
+  const [searchedProducts, setSearchedProducts] = useState<ProductDocument[]>([]);
+  const [isSearchingProducts, setIsSearchingProducts] = useState(false);
+
+  const [isSaving, setIsSaving] = useState(false);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!isOpen || !sale) return;
+
+    setEditItems((sale.items || []).map(mapSaleItemToEditable));
+    setEditSubAccountId(sale.subAccountId || '');
+    setEditDueDate(sale.dueDate || '');
+    setEditNotes(sale.notes || '');
+    setEditReason('');
+    setEditSessionId(`EDIT-${sale.invoiceNo}-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`);
+    setIsAddingItem(false);
+    setReplacingRowIndex(null);
+    setProductSearchTerm('');
+    setSearchedProducts([]);
+    setErrorMsg(null);
+    setIsSaving(false);
+
+    if (sale.customerId) {
+      getCustomerById(sale.customerId)
+        .then(setCustomer)
+        .catch(() => setCustomer(null));
+      getCustomerDiscountsPaginated(sale.customerId, null, 100)
+        .then((res) => setCustomerDiscounts(res.discounts || []))
+        .catch(() => setCustomerDiscounts([]));
+    } else {
+      setCustomer(null);
+      setCustomerDiscounts([]);
+    }
+  }, [isOpen, sale]);
+
+  const paidOnInvoice = Number(sale?.paymentApplied) || 0;
+  const hasCustomerAccount = Boolean(sale?.customerId);
+
+  const { subtotal: editSubtotal, totalDiscount: editTotalDiscount, grandTotal: editGrandTotal } =
+    useMemo(() => computeEditedInvoiceTotals(editItems), [editItems]);
+
+  const isBelowPaidAmount = editGrandTotal < paidOnInvoice;
+  const isWalkInUnpaidIncrease = !hasCustomerAccount && editGrandTotal > paidOnInvoice;
+  const hasReturnBlock = Boolean(
+    sale &&
+      (sale.returnStatus === 'full' ||
+        sale.returnStatus === 'partial' ||
+        (Number(sale.totalReturnedAmount) || 0) > 0)
+  );
+
+  const handleItemFieldChange = (
+    index: number,
+    field: 'quantity' | 'unitPrice' | 'publisherDiscountPercent' | 'lineDiscount',
+    value: number
+  ) => {
+    setEditItems((prev) => {
+      const next = [...prev];
+      next[index] = updateEditableInvoiceItem(next[index], field, value);
+      return next;
+    });
+  };
+
+  const handleRemoveItem = (index: number) => {
+    if (editItems.length <= 1) {
+      setErrorMsg('An invoice must contain at least one product item.');
+      return;
+    }
+    setEditItems((prev) => prev.filter((_, i) => i !== index));
+    setErrorMsg(null);
+  };
+
+  const handleSearchProducts = async (term: string) => {
+    setProductSearchTerm(term);
+    if (!term.trim()) {
+      setSearchedProducts([]);
+      return;
+    }
+    setIsSearchingProducts(true);
+    try {
+      const res = await getProductsPaginated({
+        searchTerm: term.trim(),
+        status: 'active',
+      });
+      setSearchedProducts(res.products || []);
+    } catch {
+      setSearchedProducts([]);
+    } finally {
+      setIsSearchingProducts(false);
+    }
+  };
+
+  const handleSelectProduct = (prod: ProductDocument) => {
+    const custType = customer?.type || sale?.customerType || 'parchon';
+    const custDisc = Number(customer?.discountPercentage) || 0;
+    const built = buildEditableItemFromProduct(prod, custType, custDisc, customerDiscounts);
+
+    if (replacingRowIndex !== null && replacingRowIndex >= 0 && replacingRowIndex < editItems.length) {
+      // Replace existing wrong product, keeping the row's existing quantity
+      const targetQty = editItems[replacingRowIndex].quantity || 1;
+      const withQty = updateEditableInvoiceItem(built, 'quantity', targetQty);
+      setEditItems((prev) => prev.map((it, i) => (i === replacingRowIndex ? withQty : it)));
+    } else {
+      const existingIdx = editItems.findIndex((it) => it.productId === prod.id);
+      if (existingIdx >= 0) {
+        handleItemFieldChange(existingIdx, 'quantity', editItems[existingIdx].quantity + 1);
+      } else {
+        setEditItems((prev) => [...prev, built]);
+      }
+    }
+
+    setIsAddingItem(false);
+    setReplacingRowIndex(null);
+    setProductSearchTerm('');
+    setSearchedProducts([]);
+    setErrorMsg(null);
+  };
+
+  const handleSave = async () => {
+    if (!sale) return;
+    if (hasReturnBlock) {
+      setErrorMsg('Invoices with processed sales returns cannot be edited directly.');
+      return;
+    }
+    if (editItems.length === 0) {
+      setErrorMsg('An invoice must contain at least one product item.');
+      return;
+    }
+    if (isBelowPaidAmount) {
+      setErrorMsg(
+        `Updated total (${formatCurrency(editGrandTotal)}) cannot be less than cash already received (${formatCurrency(paidOnInvoice)}).`
+      );
+      return;
+    }
+    if (isWalkInUnpaidIncrease) {
+      setErrorMsg(
+        `Walk-in cash invoices without a Khata customer cannot carry unpaid balance (${formatCurrency(editGrandTotal)} > ${formatCurrency(paidOnInvoice)}).`
+      );
+      return;
+    }
+
+    setIsSaving(true);
+    setErrorMsg(null);
+
+    try {
+      const selectedSub = customer?.subAccounts?.find((s) => s.id === editSubAccountId);
+      const newSubAccountId = selectedSub ? selectedSub.id : editSubAccountId === '' ? '' : undefined;
+      const newSubAccountName = selectedSub ? selectedSub.name : editSubAccountId === '' ? '' : undefined;
+
+      const updated = await updateSaleInvoiceTransaction({
+        saleId: sale.id,
+        invoiceNo: sale.invoiceNo,
+        customerId: sale.customerId || '',
+        items: editItems,
+        subtotal: editSubtotal,
+        totalDiscount: editTotalDiscount,
+        grandTotal: editGrandTotal,
+        subAccountId: newSubAccountId,
+        subAccountName: newSubAccountName,
+        dueDate: hasCustomerAccount ? editDueDate : undefined,
+        notes: editNotes,
+        reason: editReason.trim() || undefined,
+        editSessionId,
+        userId: currentUser?.uid || 'admin',
+        userEmail: currentUser?.email || 'admin@sadiqbookagency.com',
+      });
+
+      onSuccess(updated);
+      onClose();
+    } catch (err: any) {
+      setErrorMsg(err?.message || 'Failed to update invoice.');
+    } finally {
+      setIsSaving(false);
+    }
+  };
+
+  if (!sale) return null;
+
+  const isCreditSale = sale.paymentMethod === 'credit' || (sale.balanceAddedToCredit || 0) > 0;
+
+  return (
+    <Modal
+      isOpen={isOpen}
+      onClose={() => !isSaving && onClose()}
+      title={`Edit Invoice — ${formatInvoiceDisplay(sale.invoiceNo)}`}
+      description={`Customer: ${sale.customerName} • Adjust quantities, replace wrong products, or update pricing & discounts. Stock (FIFO) and Khata adjust atomically.`}
+      size="xl"
+      footer={
+        <div className="flex items-center justify-between w-full flex-wrap gap-2">
+          <div className="text-xs text-slate-500 font-medium">
+            {isBelowPaidAmount ? (
+              <span className="text-rose-600 font-bold">
+                Total cannot be less than recorded payment ({formatCurrency(paidOnInvoice)})
+              </span>
+            ) : isWalkInUnpaidIncrease ? (
+              <span className="text-rose-600 font-bold">
+                Walk-in cash bill cannot exceed paid amount ({formatCurrency(paidOnInvoice)})
+              </span>
+            ) : (
+              <span>
+                New Remaining Balance:{' '}
+                <strong className="text-slate-900 font-mono font-bold">
+                  {formatCurrency(Math.max(0, editGrandTotal - paidOnInvoice))}
+                </strong>
+              </span>
+            )}
+          </div>
+          <div className="flex items-center gap-2">
+            <Button variant="outline" size="sm" type="button" onClick={onClose} disabled={isSaving}>
+              Cancel
+            </Button>
+            <Button
+              variant="gold"
+              size="sm"
+              type="button"
+              onClick={handleSave}
+              isLoading={isSaving}
+              disabled={
+                isSaving ||
+                hasReturnBlock ||
+                isBelowPaidAmount ||
+                isWalkInUnpaidIncrease ||
+                editItems.length === 0
+              }
+            >
+              Save Invoice Corrections
+            </Button>
+          </div>
+        </div>
+      }
+    >
+      <div className="space-y-4">
+        {errorMsg && (
+          <div className="p-3 bg-rose-50 border border-rose-200 rounded-xl text-rose-800 text-xs font-semibold flex items-center gap-2">
+            <AlertTriangle className="w-4 h-4 text-rose-600 shrink-0" />
+            <span>{errorMsg}</span>
+          </div>
+        )}
+
+        {hasReturnBlock && (
+          <div className="p-3 bg-rose-50 border border-rose-300 rounded-xl text-rose-900 text-xs font-semibold flex items-center gap-2">
+            <AlertTriangle className="w-4 h-4 text-rose-600 shrink-0" />
+            <span>
+              This invoice already has sales returns recorded. Editing is blocked to prevent duplicate stock or refund adjustments.
+            </span>
+          </div>
+        )}
+
+        {/* Financial Overview Cards */}
+        <div className="bg-slate-50 p-3.5 rounded-xl border border-slate-200 grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs">
+          <div>
+            <span className="text-slate-400 block text-[10px] uppercase font-bold">Invoice #</span>
+            <span className="font-mono font-bold text-slate-800">{formatInvoiceDisplay(sale.invoiceNo)}</span>
+          </div>
+          <div>
+            <span className="text-slate-400 block text-[10px] uppercase font-bold">Original Total</span>
+            <span className="font-mono font-bold text-slate-700">{formatCurrency(sale.grandTotal)}</span>
+          </div>
+          <div>
+            <span className="text-slate-400 block text-[10px] uppercase font-bold">New Invoice Total</span>
+            <span className="font-mono font-bold text-slate-900 text-sm">{formatCurrency(editGrandTotal)}</span>
+            {editGrandTotal !== sale.grandTotal && (
+              <span
+                className={`block text-[10.5px] font-bold font-mono ${
+                  editGrandTotal > sale.grandTotal ? 'text-rose-600' : 'text-emerald-600'
+                }`}
+              >
+                {editGrandTotal > sale.grandTotal ? '+' : ''}
+                {formatCurrency(editGrandTotal - sale.grandTotal)}
+              </span>
+            )}
+          </div>
+          <div>
+            <span className="text-slate-400 block text-[10px] uppercase font-bold">Paid Amount (Preserved)</span>
+            <span className="font-mono font-bold text-emerald-700">{formatCurrency(paidOnInvoice)}</span>
+          </div>
+        </div>
+
+        {/* Editable Items Table */}
+        <div className="border border-slate-200 rounded-xl overflow-hidden shadow-xs">
+          <div className="bg-slate-100 px-3.5 py-2.5 flex items-center justify-between border-b border-slate-200">
+            <span className="text-xs font-bold uppercase tracking-wider text-slate-700 flex items-center gap-1.5">
+              <Package className="w-3.5 h-3.5 text-[#071F49]" />
+              <span>Invoice Items & Quantities ({editItems.length})</span>
+            </span>
+            <button
+              type="button"
+              onClick={() => {
+                setReplacingRowIndex(null);
+                setIsAddingItem(!isAddingItem);
+                setProductSearchTerm('');
+                setSearchedProducts([]);
+              }}
+              className="text-xs font-bold text-blue-700 hover:text-blue-900 hover:underline flex items-center gap-1 cursor-pointer"
+            >
+              <Plus className="w-3.5 h-3.5" />
+              <span>Add Missing Product</span>
+            </button>
+          </div>
+
+          {(isAddingItem || replacingRowIndex !== null) && (
+            <div className="p-3 bg-blue-50/70 border-b border-blue-200 space-y-2">
+              <div className="flex items-center justify-between">
+                <span className="text-xs font-bold text-blue-900">
+                  {replacingRowIndex !== null
+                    ? `Select Replacement Product for Row #${replacingRowIndex + 1} (${editItems[replacingRowIndex]?.productName})`
+                    : 'Search & Add Missing Product to Invoice'}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setIsAddingItem(false);
+                    setReplacingRowIndex(null);
+                    setProductSearchTerm('');
+                    setSearchedProducts([]);
+                  }}
+                  className="text-[11px] text-slate-500 hover:text-slate-700 font-semibold cursor-pointer"
+                >
+                  Close
+                </button>
+              </div>
+              <div className="relative">
+                <Input
+                  placeholder="Type book title, SKU, or barcode to search..."
+                  value={productSearchTerm}
+                  onChange={(e) => handleSearchProducts(e.target.value)}
+                  autoFocus
+                />
+                {isSearchingProducts && (
+                  <span className="absolute right-3 top-2.5 text-xs text-slate-400">Searching...</span>
+                )}
+              </div>
+              {searchedProducts.length > 0 && (
+                <div className="max-h-48 overflow-y-auto bg-white border border-slate-200 rounded-lg divide-y divide-slate-100 shadow-sm text-xs">
+                  {searchedProducts.map((p) => (
+                    <div
+                      key={p.id}
+                      onClick={() => handleSelectProduct(p)}
+                      className="p-2 hover:bg-blue-50 cursor-pointer flex items-center justify-between transition"
+                    >
+                      <div>
+                        <div className="font-bold text-slate-900">{p.title}</div>
+                        <div className="text-[11px] text-slate-500 font-mono">
+                          SKU: {p.sku} • Stock: {p.currentStock} {p.publisherName ? `• ${p.publisherName}` : ''}
+                        </div>
+                      </div>
+                      <div className="text-right">
+                        <span className="font-mono font-bold text-slate-900">
+                          {formatCurrency(p.retailPrice || p.costPrice || 0)}
+                        </span>
+                        <span className="block text-[10px] text-blue-600 font-bold">
+                          {replacingRowIndex !== null ? 'Replace' : '+ Add'}
+                        </span>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
+
+          <div className="overflow-x-auto max-h-72">
+            <table className="w-full text-left text-xs border-collapse">
+              <thead className="bg-slate-50 text-[11px] font-bold text-slate-500 uppercase tracking-wider sticky top-0 border-b border-slate-200">
+                <tr>
+                  <th className="px-2.5 py-2 w-8">#</th>
+                  <th className="px-2.5 py-2">Product</th>
+                  <th className="px-2.5 py-2 w-24">SKU</th>
+                  <th className="px-2.5 py-2 w-20 text-center">Qty</th>
+                  <th className="px-2.5 py-2 w-24 text-right">Unit Price</th>
+                  <th className="px-2.5 py-2 w-20 text-center">Disc %</th>
+                  <th className="px-2.5 py-2 w-24 text-right">Net Total</th>
+                  <th className="px-2.5 py-2 w-16 text-center">Actions</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100">
+                {editItems.map((it, idx) => (
+                  <tr key={`${it.productId}-${idx}`} className="hover:bg-slate-50/60 transition">
+                    <td className="px-2.5 py-1.5 text-slate-400 font-mono text-[11px]">{idx + 1}</td>
+                    <td className="px-2.5 py-1.5 font-semibold text-slate-800">
+                      <span className="line-clamp-1">{it.productName}</span>
+                    </td>
+                    <td className="px-2.5 py-1.5 font-mono text-[11px] text-slate-500">{it.sku}</td>
+                    <td className="px-2.5 py-1.5 text-center">
+                      <input
+                        type="number"
+                        min="1"
+                        step="1"
+                        value={it.quantity}
+                        onChange={(e) =>
+                          handleItemFieldChange(idx, 'quantity', parseInt(e.target.value, 10) || 1)
+                        }
+                        className="w-16 px-1.5 py-1 text-center font-mono font-bold text-slate-900 border border-slate-300 rounded focus:border-[#071F49] focus:outline-none"
+                        aria-label={`Quantity for ${it.productName}`}
+                      />
+                    </td>
+                    <td className="px-2.5 py-1.5 text-right">
+                      <input
+                        type="number"
+                        min="0"
+                        step="any"
+                        value={it.unitPrice}
+                        onChange={(e) =>
+                          handleItemFieldChange(idx, 'unitPrice', parseFloat(e.target.value) || 0)
+                        }
+                        className="w-20 px-1.5 py-1 text-right font-mono text-slate-900 border border-slate-300 rounded focus:border-[#071F49] focus:outline-none"
+                        aria-label={`Unit price for ${it.productName}`}
+                      />
+                    </td>
+                    <td className="px-2.5 py-1.5 text-center">
+                      <input
+                        type="number"
+                        min="0"
+                        max="100"
+                        step="any"
+                        value={it.publisherDiscountPercent || 0}
+                        onChange={(e) =>
+                          handleItemFieldChange(
+                            idx,
+                            'publisherDiscountPercent',
+                            parseFloat(e.target.value) || 0
+                          )
+                        }
+                        className="w-16 px-1.5 py-1 text-center font-mono text-slate-900 border border-slate-300 rounded focus:border-[#071F49] focus:outline-none"
+                        aria-label={`Discount percent for ${it.productName}`}
+                      />
+                    </td>
+                    <td className="px-2.5 py-1.5 text-right font-mono font-bold text-slate-900">
+                      {formatCurrency(it.totalPrice)}
+                    </td>
+                    <td className="px-2.5 py-1.5 text-center whitespace-nowrap">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setIsAddingItem(false);
+                          setReplacingRowIndex(idx);
+                          setProductSearchTerm('');
+                          setSearchedProducts([]);
+                        }}
+                        className="p-1 text-blue-600 hover:text-blue-800 rounded cursor-pointer transition"
+                        title="Replace wrong product"
+                      >
+                        <RefreshCw className="w-3.5 h-3.5" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleRemoveItem(idx)}
+                        className="p-1 text-slate-400 hover:text-rose-600 rounded cursor-pointer transition"
+                        title="Remove item"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+              <tfoot className="bg-slate-50 text-xs font-bold border-t border-slate-200">
+                <tr>
+                  <td colSpan={3} className="px-2.5 py-2 text-slate-600 uppercase text-[10px]">
+                    Totals
+                  </td>
+                  <td className="px-2.5 py-2 text-center font-mono">
+                    {editItems.reduce((s, i) => s + Number(i.quantity), 0)}
+                  </td>
+                  <td className="px-2.5 py-2 text-right font-mono text-slate-500">
+                    Sub: {formatCurrency(editSubtotal)}
+                  </td>
+                  <td className="px-2.5 py-2 text-center font-mono text-amber-700">
+                    Disc: {formatCurrency(editTotalDiscount)}
+                  </td>
+                  <td className="px-2.5 py-2 text-right font-mono text-sm text-[#071F49]">
+                    {formatCurrency(editGrandTotal)}
+                  </td>
+                  <td />
+                </tr>
+              </tfoot>
+            </table>
+          </div>
+        </div>
+
+        {/* Sub-Shop Assignment (if Wholesaler with sub-accounts) */}
+        {customer?.type === 'wholesaler' && (customer.subAccounts?.length || 0) > 0 && (
+          <div>
+            <label className="text-xs font-bold text-slate-700 flex items-center gap-1.5 mb-1">
+              <Building2 className="w-3.5 h-3.5 text-[#071F49]" />
+              <span>Assigned Sub-Shop / Branch Account</span>
+            </label>
+            <select
+              value={editSubAccountId}
+              onChange={(e) => setEditSubAccountId(e.target.value)}
+              className="w-full text-xs bg-white border border-slate-300 rounded-lg p-2 text-slate-800 focus:outline-none focus:border-[#071F49]"
+            >
+              <option value="">Direct (Main Wholesaler / No Sub-Shop)</option>
+              {customer.subAccounts?.map((sub) => (
+                <option key={sub.id} value={sub.id}>
+                  {sub.name} {sub.city ? `(${sub.city})` : ''}
+                </option>
+              ))}
+            </select>
+          </div>
+        )}
+
+        {/* Reason, Due Date & Remarks */}
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          <div>
+            <label className="text-xs font-bold text-slate-700 flex items-center gap-1.5 mb-1">
+              <FileText className="w-3.5 h-3.5 text-slate-500" />
+              <span>Correction Reason (Audit Log)</span>
+            </label>
+            <Input
+              placeholder="e.g. Delivered 6 units instead of 9"
+              value={editReason}
+              onChange={(e) => setEditReason(e.target.value)}
+            />
+          </div>
+
+          {hasCustomerAccount && isCreditSale && (
+            <div>
+              <label className="text-xs font-bold text-slate-700 flex items-center gap-1.5 mb-1">
+                <Calendar className="w-3.5 h-3.5 text-slate-500" />
+                <span>Payment Due Date (Optional)</span>
+              </label>
+              <Input
+                type="date"
+                value={editDueDate}
+                onChange={(e) => setEditDueDate(e.target.value)}
+              />
+            </div>
+          )}
+        </div>
+
+        <div>
+          <label className="text-xs font-bold text-slate-700 flex items-center gap-1.5 mb-1">
+            <FileText className="w-3.5 h-3.5 text-slate-500" />
+            <span>Invoice Notes / Remarks</span>
+          </label>
+          <textarea
+            rows={2}
+            value={editNotes}
+            onChange={(e) => setEditNotes(e.target.value)}
+            placeholder="Optional invoice notes..."
+            className="w-full text-xs bg-white border border-slate-300 rounded-lg p-2 text-slate-800 focus:outline-none focus:border-[#071F49]"
+          />
+        </div>
+
+        {/* Previous Edit Audit History */}
+        {Array.isArray(sale.editHistory) && sale.editHistory.length > 0 && (
+          <div className="p-3 bg-amber-50/60 border border-amber-200 rounded-xl space-y-1.5 text-[11px]">
+            <div className="font-bold text-amber-900 flex items-center gap-1.5">
+              <History className="w-3.5 h-3.5" />
+              <span>Previous Corrections ({sale.editHistory.length})</span>
+            </div>
+            <div className="space-y-1 max-h-24 overflow-y-auto">
+              {sale.editHistory.map((h, idx) => (
+                <div key={idx} className="text-amber-900/90 flex items-center justify-between gap-2">
+                  <span>
+                    {formatDateTime12(h.editedAt)} — {h.editedByEmail || 'Admin'}: {h.reason}
+                  </span>
+                  <span className="font-mono font-bold shrink-0">
+                    {formatCurrency(h.oldGrandTotal)} → {formatCurrency(h.newGrandTotal)}
+                  </span>
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
+      </div>
+    </Modal>
+  );
+};
