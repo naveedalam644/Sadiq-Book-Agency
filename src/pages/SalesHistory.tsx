@@ -14,6 +14,7 @@ import {
   Calendar,
   Edit2,
   History,
+  Building2,
 } from 'lucide-react';
 import { WhatsAppIcon } from '../components/common/WhatsAppIcon';
 import {
@@ -353,7 +354,7 @@ export const SalesHistory: React.FC = () => {
               type="text"
               value={searchTerm}
               onChange={(e) => setSearchTerm(e.target.value)}
-              placeholder="Search by Invoice No, Customer Name, or Terminal..."
+              placeholder="Search by Invoice No, Customer Name, Sub-Shop, or Terminal..."
               className="w-full pl-9 pr-3 py-2 text-xs border border-slate-300 rounded-xl focus:ring-2 focus:ring-[#071F49] focus:outline-none"
             />
           </div>
@@ -499,7 +500,13 @@ export const SalesHistory: React.FC = () => {
                         {formatInvoiceDisplayDateTime(sale.saleDate, sale.createdAt || sale.sessionCreatedAt, sale.invoiceNo)}
                       </td>
                       <td className="py-3 px-4 font-semibold text-slate-900">
-                        {sale.customerName}
+                        <div>{sale.customerName}</div>
+                        {sale.subAccountName && (
+                          <div className="inline-flex items-center gap-1 mt-0.5 px-1.5 py-0.5 bg-blue-50 text-blue-800 border border-blue-200 rounded text-[9.5px] font-semibold">
+                            <Building2 className="w-2.5 h-2.5 shrink-0" />
+                            <span>{sale.subAccountName}</span>
+                          </div>
+                        )}
                       </td>
                       <td className="py-3 px-4">
                         <span

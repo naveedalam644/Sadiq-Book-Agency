@@ -175,6 +175,25 @@ export const searchProductByBarcodeOrSku = async (
       return skuResult;
     }
 
+    // 3. Try QR code lookup as fallback
+    const qrQuery = query(
+      collection(customDb, 'products'),
+      where('qrCode', '==', cleanCode),
+      limit(1)
+    );
+    const qrSnap = await getDocs(qrQuery);
+    if (!qrSnap.empty) {
+      const docSnap = qrSnap.docs[0];
+      const data = docSnap.data() as ProductDocument;
+      const result: ProductSearchResult = {
+        ...data,
+        id: docSnap.id,
+        publisherName: resolvePublisherSnapshot(data),
+      };
+      setCache(cacheKey, result);
+      return result;
+    }
+
     return null;
   } catch (err) {
     console.warn('Barcode lookup error:', err);
@@ -296,32 +315,59 @@ export const getProductsByHierarchy = async (
     };
   }
 
-  // Fetch active products with generous window to avoid dropping matches
-  const queryConstraints: any[] = [
-    where('isActive', '==', true),
-  ];
+  // Query Firestore directly by the tightest indexed hierarchy field whenever possible
+  // so catalogs with >300 active items never truncate products belonging to that publisher/series.
+  const MAX_HIERARCHY_BATCHES = 20;
+  const BATCH_LIMIT = 300;
+  let docs: QueryDocumentSnapshot<DocumentData>[] = [];
+  let hasMore = false;
+  let nextCursor: QueryDocumentSnapshot<DocumentData> | null = null;
 
-  if (cursorDoc) {
-    queryConstraints.push(startAfter(cursorDoc));
+  if (hasPub || hasSer) {
+    const equalityField = hasPub ? 'publisherId' : 'seriesId';
+    const equalityValue = hasPub ? publisherId! : seriesId!;
+    let batchCursor: QueryDocumentSnapshot<DocumentData> | null = null;
+
+    for (let batch = 0; batch < MAX_HIERARCHY_BATCHES; batch++) {
+      const constraints: any[] = [where(equalityField, '==', equalityValue)];
+      if (batchCursor) {
+        constraints.push(startAfter(batchCursor));
+      }
+      constraints.push(limit(BATCH_LIMIT));
+
+      const q = query(collection(customDb, 'products'), ...constraints);
+      const snap = await getDocs(q);
+      if (snap.empty) break;
+
+      docs.push(...snap.docs);
+      if (snap.docs.length < BATCH_LIMIT) break;
+      batchCursor = snap.docs[snap.docs.length - 1];
+    }
+  } else {
+    const queryConstraints: any[] = [where('isActive', '==', true)];
+    if (cursorDoc) {
+      queryConstraints.push(startAfter(cursorDoc));
+    }
+    queryConstraints.push(limit(BATCH_LIMIT));
+
+    const q = query(collection(customDb, 'products'), ...queryConstraints);
+    const snap = await getDocs(q);
+
+    docs = snap.docs;
+    hasMore = docs.length === BATCH_LIMIT;
+    nextCursor = hasMore ? docs[docs.length - 1] : null;
   }
 
-  queryConstraints.push(limit(300));
-
-  const q = query(collection(customDb, 'products'), ...queryConstraints);
-  const snap = await getDocs(q);
-
-  const docs = snap.docs;
-  const hasMore = docs.length === 300;
-  const nextCursor = hasMore ? docs[docs.length - 1] : null;
-
-  let products: ProductSearchResult[] = docs.map((docSnap) => {
-    const data = docSnap.data() as ProductDocument;
-    return {
-      ...data,
-      id: docSnap.id,
-      publisherName: resolvePublisherSnapshot(data),
-    };
-  });
+  let products: ProductSearchResult[] = docs
+    .map((docSnap) => {
+      const data = docSnap.data() as ProductDocument;
+      return {
+        ...data,
+        id: docSnap.id,
+        publisherName: resolvePublisherSnapshot(data),
+      };
+    })
+    .filter((p) => p.isActive === true);
 
   // Filter with intelligent hierarchy matchers
   if (hasPub) {

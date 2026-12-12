@@ -77,83 +77,92 @@ export const normalizeClassString = (val?: string): string => {
  */
 export const extractClassNumber = (val?: string): number | null => {
   if (!val) return null;
-  const match = val.match(/\b(?:class|grade)?\s*([1-9]|1[0-2])(?:st|nd|rd|th)?\b/i);
+  const match = val.match(/\b(?:class|grade)?\s*(1[0-2]|[1-9])(?:st|nd|rd|th)?\b/i);
   return match ? parseInt(match[1], 10) : null;
 };
 
 /**
- * Intelligent class hierarchy matcher handling all common academic formats:
- * - "Play Group" vs "Playgroup" vs "PG"
- * - "Prep / KG" vs "Prep" vs "KG" vs "Kindergarten"
- * - "Nursery" vs "Nur"
- * - "Class 1" through "Class 10" (strictly preventing "Class 1" from falsely matching "Class 10")
+ * Resolves a raw class label into a canonical key for exact equality comparison:
+ * - "Play Group" / "Playgroup" / "PG" / "Pre-Nursery" -> "pg"
+ * - "Nursery" / "Nur" -> "nursery"
+ * - "Prep / KG" / "Prep" / "KG" / "Kindergarten" -> "prep_kg"
+ * - "Class 1" .. "Class 12" / "9th" / "10" -> "class_1" .. "class_12"
+ * - Any other custom label -> exact normalized token string
+ */
+export const resolveCanonicalClassKey = (val?: string): string | null => {
+  if (!val || !val.trim()) return null;
+  const raw = val.trim();
+  const norm = normalizeClassString(raw);
+  if (!norm) return null;
+
+  // 1. Play Group / PG
+  if (
+    norm === 'playgroup' ||
+    norm === 'playgrp' ||
+    norm === 'pg' ||
+    norm === 'prenursery' ||
+    /\bplay\s*group\b|\bplay\s*grp\b|\bpg\b|\bpre[\s-]*nursery\b/i.test(raw)
+  ) {
+    return 'pg';
+  }
+
+  // 2. Nursery
+  if (norm === 'nursery' || norm === 'nur' || /\bnursery\b|\bnur\b/i.test(raw)) {
+    return 'nursery';
+  }
+
+  // 3. Prep / KG / Kindergarten
+  if (
+    norm === 'prepkg' ||
+    norm === 'prep' ||
+    norm === 'kg' ||
+    norm === 'kindergarten' ||
+    norm === 'lowerkg' ||
+    norm === 'upperkg' ||
+    /\bprep\b|\bkindergarten\b|\bk\.?\s*g\.?\b/i.test(raw)
+  ) {
+    return 'prep_kg';
+  }
+
+  // 4. Numerical Classes (1 through 12)
+  const num = extractClassNumber(raw);
+  if (num !== null && num >= 1 && num <= 12) {
+    return `class_${num}`;
+  }
+
+  return `custom_${norm}`;
+};
+
+/**
+ * Strict class hierarchy matcher using canonical class equality (never loose substring matching):
+ * - Uses authoritative `targetClass` / `className` exclusively whenever present so `edition`
+ *   labels (e.g. "Level 1", "Lower KG", "A", "C", "1") never hijack another class.
+ * - Falls back to `edition` / `title` only for legacy products missing both `targetClass` and `className`.
+ * - Strictly separates Class 1 from Class 10 and every other class.
  */
 export const matchesClassHierarchy = (product: ProductDocument, targetClass?: string): boolean => {
   if (!targetClass || targetClass === 'all') return true;
 
-  const targetNorm = normalizeClassString(targetClass);
-  if (!targetNorm) return true;
+  const targetKey = resolveCanonicalClassKey(targetClass);
+  if (!targetKey) return true;
 
-  const candidates = [
-    product.targetClass,
-    product.className,
-    product.edition,
-    product.title,
-  ].filter(Boolean) as string[];
+  const explicitFields = [product.targetClass, product.className]
+    .map((f) => (f || '').trim())
+    .filter(Boolean);
 
-  // 1. Exact or substring match on normalized string
-  for (const c of candidates) {
-    const cNorm = normalizeClassString(c);
-    if (!cNorm) continue;
-    if (cNorm === targetNorm || cNorm.includes(targetNorm) || targetNorm.includes(cNorm)) {
+  if (explicitFields.length > 0) {
+    return explicitFields.some((field) => resolveCanonicalClassKey(field) === targetKey);
+  }
+
+  // Fallback for legacy records that lack both targetClass and className
+  const legacyFields = [product.edition, product.title]
+    .map((f) => (f || '').trim())
+    .filter(Boolean);
+
+  for (const field of legacyFields) {
+    const legacyKey = resolveCanonicalClassKey(field);
+    if (legacyKey && legacyKey === targetKey) {
       return true;
-    }
-  }
-
-  // 2. Play Group / PG normalization
-  const isTargetPG = targetNorm.includes('playgroup') || targetNorm === 'pg';
-  if (isTargetPG) {
-    for (const c of candidates) {
-      const cNorm = normalizeClassString(c);
-      if (cNorm.includes('playgroup') || cNorm.includes('playgrp') || cNorm.includes('pg')) {
-        return true;
-      }
-    }
-  }
-
-  // 3. Prep / KG normalization
-  const isTargetPrep = targetNorm.includes('prep') || targetNorm.includes('kg');
-  if (isTargetPrep) {
-    for (const c of candidates) {
-      const cNorm = normalizeClassString(c);
-      if (cNorm.includes('prep') || cNorm.includes('kg') || cNorm.includes('kindergarten')) {
-        return true;
-      }
-    }
-  }
-
-  // 4. Nursery normalization
-  const isTargetNursery = targetNorm.includes('nursery') || targetNorm.includes('nur');
-  if (isTargetNursery) {
-    for (const c of candidates) {
-      const cNorm = normalizeClassString(c);
-      if (cNorm.includes('nursery') || cNorm.includes('nur')) {
-        return true;
-      }
-    }
-  }
-
-  // 5. Numerical class matching (Class 1 to 12)
-  const targetNum = extractClassNumber(targetClass);
-  if (targetNum !== null) {
-    for (const field of [product.targetClass, product.className, product.edition]) {
-      if (!field) continue;
-      const fieldNum = extractClassNumber(field);
-      if (fieldNum === targetNum) return true;
-    }
-    if (product.title) {
-      const titleMatches = product.title.match(new RegExp(`\\b(?:class|grade)?\\s*${targetNum}\\b`, 'i'));
-      if (titleMatches) return true;
     }
   }
 
@@ -495,6 +504,7 @@ export const matchesSearchTokens = (product: ProductDocument, searchTerm: string
     product.title,
     product.sku,
     product.barcode,
+    product.qrCode,
     product.publisherName,
     product.seriesName,
     product.authorOrPublisher,
@@ -517,6 +527,95 @@ export const matchesSearchTokens = (product: ProductDocument, searchTerm: string
       (compactToken.length >= 3 && compactHaystack.includes(compactToken))
     );
   });
+};
+
+export const isStructuredProductCode = (term: string): boolean => {
+  const clean = (term || '').trim();
+  return clean.length >= 2 && /[0-9-]/.test(clean);
+};
+
+export interface ProductFilterCriteria {
+  classification?: ItemClassification | 'all';
+  categoryId?: string | 'all';
+  status?: 'all' | 'active' | 'inactive';
+  stockStatus?: 'all' | 'in_stock' | 'low_stock' | 'out_of_stock';
+  publisherId?: string | 'all';
+  seriesId?: string | 'all';
+  targetClass?: string | 'all';
+  searchTerm?: string;
+}
+
+export const matchesStockStatusFilter = (
+  product: ProductDocument,
+  stockStatus?: ProductFilterCriteria['stockStatus']
+): boolean => {
+  if (!stockStatus || stockStatus === 'all') return true;
+  const stock = product.currentStock || 0;
+  const threshold = product.lowStockThreshold || 0;
+  if (stockStatus === 'out_of_stock') return stock <= 0;
+  if (stockStatus === 'low_stock') return stock > 0 && stock <= threshold;
+  if (stockStatus === 'in_stock') return stock > threshold;
+  return true;
+};
+
+/**
+ * Evaluates all catalog filters consistently against a candidate product.
+ * Zero-stock active products remain visible unless a stockStatus filter excludes them.
+ */
+export const matchesProductFilters = (
+  product: ProductDocument,
+  filters: ProductFilterCriteria = {}
+): boolean => {
+  if (filters.status === 'active' && product.isActive !== true) return false;
+  if (filters.status === 'inactive' && product.isActive !== false) return false;
+
+  if (
+    filters.classification &&
+    filters.classification !== 'all' &&
+    product.classification !== filters.classification
+  ) {
+    return false;
+  }
+
+  if (
+    filters.categoryId &&
+    filters.categoryId !== 'all' &&
+    product.categoryId !== filters.categoryId
+  ) {
+    return false;
+  }
+
+  if (!matchesStockStatusFilter(product, filters.stockStatus)) return false;
+
+  if (
+    filters.publisherId &&
+    filters.publisherId !== 'all' &&
+    !matchesPublisherHierarchy(product, filters.publisherId)
+  ) {
+    return false;
+  }
+
+  if (
+    filters.seriesId &&
+    filters.seriesId !== 'all' &&
+    !matchesSeriesHierarchy(product, filters.seriesId)
+  ) {
+    return false;
+  }
+
+  if (
+    filters.targetClass &&
+    filters.targetClass !== 'all' &&
+    !matchesClassHierarchy(product, filters.targetClass)
+  ) {
+    return false;
+  }
+
+  if (filters.searchTerm && filters.searchTerm.trim()) {
+    if (!matchesSearchTokens(product, filters.searchTerm)) return false;
+  }
+
+  return true;
 };
 
 /**

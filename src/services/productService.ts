@@ -21,27 +21,18 @@ import type {
   StockMovementDocument,
 } from '../types/database';
 import { logAuditEvent } from './auditService';
+import { clearProductSearchCache } from './productSearchService';
 import { updateInventorySummaryDeltas } from './summaryService';
 import { getPublisherById } from './publisherService';
 import { getSeriesById } from './seriesService';
 import {
-  matchesPublisherHierarchy,
-  matchesSeriesHierarchy,
-  matchesClassHierarchy,
-  matchesSearchTokens,
+  isStructuredProductCode,
+  matchesProductFilters,
   sortProductsByClassSequence,
+  type ProductFilterCriteria,
 } from '../utils/purchaseFormHelpers';
 
-export interface ProductFilters {
-  classification?: ItemClassification | 'all';
-  categoryId?: string | 'all';
-  status?: 'all' | 'active' | 'inactive';
-  stockStatus?: 'all' | 'in_stock' | 'low_stock' | 'out_of_stock';
-  publisherId?: string | 'all';
-  seriesId?: string | 'all';
-  targetClass?: string | 'all';
-  searchTerm?: string;
-}
+export type ProductFilters = ProductFilterCriteria;
 
 export interface PaginatedProductsResult {
   products: ProductDocument[];
@@ -91,6 +82,82 @@ export const generateSuggestedSku = (classification: ItemClassification, title: 
   return `${prefix}-${cleanTitle}-${randomNum}`;
 };
 
+const MAX_PAGINATED_SCAN_BATCHES = 20;
+
+const fetchAllBySingleEqualityField = async (
+  productsRef: ReturnType<typeof collection>,
+  fieldName: string,
+  fieldValue: string
+): Promise<QueryDocumentSnapshot<DocumentData>[]> => {
+  const allDocs: QueryDocumentSnapshot<DocumentData>[] = [];
+  let cursor: QueryDocumentSnapshot<DocumentData> | null = null;
+
+  for (let batch = 0; batch < MAX_PAGINATED_SCAN_BATCHES; batch++) {
+    const constraints: any[] = [where(fieldName, '==', fieldValue)];
+    if (cursor) {
+      constraints.push(startAfter(cursor));
+    }
+    constraints.push(limit(500));
+
+    const snap = await getDocs(query(productsRef, ...constraints));
+    if (snap.empty) break;
+
+    allDocs.push(...snap.docs);
+    if (snap.docs.length < 500) break;
+    cursor = snap.docs[snap.docs.length - 1];
+  }
+
+  return allDocs;
+};
+
+const buildPrimaryEqualityConstraint = (filters: ProductFilters): any[] => {
+  if (filters.categoryId && filters.categoryId !== 'all') {
+    return [where('categoryId', '==', filters.categoryId)];
+  }
+  if (filters.classification && filters.classification !== 'all') {
+    return [where('classification', '==', filters.classification)];
+  }
+  if (filters.status === 'active') {
+    return [where('isActive', '==', true)];
+  }
+  if (filters.status === 'inactive') {
+    return [where('isActive', '==', false)];
+  }
+  return [];
+};
+
+const collectExactCodeMatches = async (
+  productsRef: ReturnType<typeof collection>,
+  searchTerm: string
+): Promise<ProductDocument[]> => {
+  const clean = searchTerm.trim();
+  const upper = clean.toUpperCase();
+  if (!clean) return [];
+
+  const queries = [
+    getDocs(query(productsRef, where('sku', '==', upper), limit(10))),
+    getDocs(query(productsRef, where('barcode', '==', clean), limit(10))),
+    getDocs(query(productsRef, where('qrCode', '==', clean), limit(10))),
+  ];
+  if (upper !== clean) {
+    queries.push(getDocs(query(productsRef, where('qrCode', '==', upper), limit(10))));
+  }
+
+  const snaps = await Promise.all(queries);
+  const deduped = new Map<string, ProductDocument>();
+  for (const snap of snaps) {
+    for (const docSnap of snap.docs) {
+      if (!deduped.has(docSnap.id)) {
+        deduped.set(docSnap.id, {
+          ...(docSnap.data() as ProductDocument),
+          id: docSnap.id,
+        });
+      }
+    }
+  }
+  return Array.from(deduped.values());
+};
+
 export const getProductsPaginated = async (
   filters: ProductFilters = {},
   cursorDoc: QueryDocumentSnapshot<DocumentData> | null = null,
@@ -102,98 +169,139 @@ export const getProductsPaginated = async (
 
   try {
     const productsRef = collection(db, 'products');
-    let qConstraints: any[] = [];
+    const hasPublisher = Boolean(filters.publisherId && filters.publisherId !== 'all');
+    const hasSeries = Boolean(filters.seriesId && filters.seriesId !== 'all');
+    const hasClass = Boolean(filters.targetClass && filters.targetClass !== 'all');
+    const hasStockFilter = Boolean(filters.stockStatus && filters.stockStatus !== 'all');
+    const hasSearch = Boolean(filters.searchTerm && filters.searchTerm.trim());
 
-    // Filter by active status
-    if (filters.status === 'active') {
-      qConstraints.push(where('isActive', '==', true));
-    } else if (filters.status === 'inactive') {
-      qConstraints.push(where('isActive', '==', false));
+    // 1. Direct indexed hierarchy query when Publisher or Series is selected.
+    // Avoids the old 500-doc global cap that hid later products while using fewer Firestore reads.
+    if (hasPublisher || hasSeries) {
+      const docs = await fetchAllBySingleEqualityField(
+        productsRef,
+        hasPublisher ? 'publisherId' : 'seriesId',
+        hasPublisher ? filters.publisherId! : filters.seriesId!
+      );
+
+      let products: ProductDocument[] = docs
+        .map((docSnap) => ({
+          ...(docSnap.data() as ProductDocument),
+          id: docSnap.id,
+        }))
+        .filter((p: ProductDocument) => matchesProductFilters(p, filters));
+
+      products = sortProductsByClassSequence(products);
+
+      return {
+        products,
+        lastDoc: null,
+        hasMore: false,
+        totalFilteredCount: products.length,
+      };
     }
 
-    // Filter by classification
-    if (filters.classification && filters.classification !== 'all') {
-      qConstraints.push(where('classification', '==', filters.classification));
+    // 2. Fast indexed exact lookup for structured SKU / Barcode / QR code searches before scanning.
+    // Plain dictionary words (e.g. "English", "Urdu") must not short-circuit if a legacy item has sku "ENGLISH".
+    if (hasSearch && !cursorDoc && isStructuredProductCode(filters.searchTerm!)) {
+      const exactMatches = (await collectExactCodeMatches(productsRef, filters.searchTerm!))
+        .filter((p) => matchesProductFilters(p, filters));
+
+      if (exactMatches.length > 0) {
+        const sortedExact = sortProductsByClassSequence(exactMatches);
+        return {
+          products: sortedExact,
+          lastDoc: null,
+          hasMore: false,
+          totalFilteredCount: sortedExact.length,
+        };
+      }
     }
 
-    // Filter by category
-    if (filters.categoryId && filters.categoryId !== 'all') {
-      qConstraints.push(where('categoryId', '==', filters.categoryId));
+    const baseConstraints = buildPrimaryEqualityConstraint(filters);
+    const activeFilterFieldCount = [
+      filters.status && filters.status !== 'all',
+      filters.classification && filters.classification !== 'all',
+      filters.categoryId && filters.categoryId !== 'all',
+    ].filter(Boolean).length;
+
+    const needsInMemoryScan =
+      hasSearch || hasClass || hasStockFilter || activeFilterFieldCount > 1;
+
+    // 3. Unfiltered browse or single-field indexed browse: single 26-doc Firestore page.
+    if (!needsInMemoryScan) {
+      const qConstraints: any[] = [...baseConstraints];
+      if (cursorDoc) {
+        qConstraints.push(startAfter(cursorDoc));
+      }
+      qConstraints.push(limit(pageSize + 1));
+
+      const snapshot = await getDocs(query(productsRef, ...qConstraints));
+      const docs = snapshot.docs;
+      const hasMore = docs.length > pageSize;
+      const pageDocs = hasMore ? docs.slice(0, pageSize) : docs;
+      const lastDoc = hasMore && pageDocs.length > 0 ? pageDocs[pageDocs.length - 1] : null;
+
+      let products: ProductDocument[] = pageDocs.map((docSnap) => ({
+        ...(docSnap.data() as ProductDocument),
+        id: docSnap.id,
+      }));
+      products = sortProductsByClassSequence(products);
+
+      return {
+        products,
+        lastDoc,
+        hasMore,
+      };
     }
 
-    // Check if specific hierarchy or search filters are applied
-    const hasSpecificFilter = Boolean(
-      (filters.publisherId && filters.publisherId !== 'all') ||
-      (filters.seriesId && filters.seriesId !== 'all') ||
-      (filters.targetClass && filters.targetClass !== 'all') ||
-      (filters.searchTerm && filters.searchTerm.trim()) ||
-      (filters.stockStatus && filters.stockStatus !== 'all')
-    );
+    // 4. Multi-attribute or text-search cursor scan across batches so items beyond index 500
+    // are always reachable while preserving bounded pageSize pagination.
+    const scanBatchSize = Math.min(500, Math.max(pageSize * 4, 250));
+    const matchedPairs: Array<{ docSnap: QueryDocumentSnapshot<DocumentData>; product: ProductDocument }> = [];
+    let scanCursor = cursorDoc;
 
-    // Cursor pagination (for standard unfiltered browse pages)
-    if (!hasSpecificFilter && cursorDoc) {
-      qConstraints.push(startAfter(cursorDoc));
+    for (let batch = 0; batch < MAX_PAGINATED_SCAN_BATCHES; batch++) {
+      const qConstraints: any[] = [...baseConstraints];
+      if (scanCursor) {
+        qConstraints.push(startAfter(scanCursor));
+      }
+      qConstraints.push(limit(scanBatchSize));
+
+      const snapshot = await getDocs(query(productsRef, ...qConstraints));
+      if (snapshot.empty) break;
+
+      for (const docSnap of snapshot.docs) {
+        const product: ProductDocument = {
+          ...(docSnap.data() as ProductDocument),
+          id: docSnap.id,
+        };
+        if (matchesProductFilters(product, filters)) {
+          matchedPairs.push({ docSnap, product });
+          if (matchedPairs.length > pageSize) break;
+        }
+      }
+
+      if (matchedPairs.length > pageSize || snapshot.docs.length < scanBatchSize) {
+        break;
+      }
+      scanCursor = snapshot.docs[snapshot.docs.length - 1];
     }
 
-    // When specific filters are applied, expand the query fetch window (up to 500)
-    // so in-memory filters don't drop matches due to premature pagination limits
-    const queryLimit = hasSpecificFilter ? 500 : (pageSize + 1);
-    qConstraints.push(limit(queryLimit));
+    const hasMore = matchedPairs.length > pageSize;
+    const displayPairs = hasMore ? matchedPairs.slice(0, pageSize) : matchedPairs;
+    const lastDoc =
+      hasMore && displayPairs.length > 0
+        ? displayPairs[displayPairs.length - 1].docSnap
+        : null;
 
-    const q = query(productsRef, ...qConstraints);
-    const snapshot = await getDocs(q);
-
-    let docs = snapshot.docs;
-
-    let products: ProductDocument[] = docs.map((docSnap) => ({
-      ...(docSnap.data() as ProductDocument),
-      id: docSnap.id,
-    }));
-
-    // In-memory filters for stock status
-    if (filters.stockStatus && filters.stockStatus !== 'all') {
-      products = products.filter((p) => {
-        if (filters.stockStatus === 'out_of_stock') return (p.currentStock || 0) <= 0;
-        if (filters.stockStatus === 'low_stock') return (p.currentStock || 0) > 0 && (p.currentStock || 0) <= (p.lowStockThreshold || 0);
-        if (filters.stockStatus === 'in_stock') return (p.currentStock || 0) > (p.lowStockThreshold || 0);
-        return true;
-      });
-    }
-
-    // Filter by publisher using intelligent ID + Name + authorOrPublisher matching
-    if (filters.publisherId && filters.publisherId !== 'all') {
-      products = products.filter((p) => matchesPublisherHierarchy(p, filters.publisherId));
-    }
-
-    // Filter by series using intelligent ID + Name matching
-    if (filters.seriesId && filters.seriesId !== 'all') {
-      products = products.filter((p) => matchesSeriesHierarchy(p, filters.seriesId));
-    }
-
-    // Filter by Class using intelligent normalized class matching
-    if (filters.targetClass && filters.targetClass !== 'all') {
-      products = products.filter((p) => matchesClassHierarchy(p, filters.targetClass));
-    }
-
-    // Multi-token search term matching across all product fields
-    if (filters.searchTerm && filters.searchTerm.trim()) {
-      products = products.filter((p) => matchesSearchTokens(p, filters.searchTerm!));
-    }
-
-    // Sort products by academic class sequence (Playgroup -> Nursery -> Prep/KG -> Class 1 -> 10)
-    products = sortProductsByClassSequence(products);
-
-    const hasMore = hasSpecificFilter ? false : docs.length > pageSize;
-    if (!hasSpecificFilter && hasMore) {
-      products = products.slice(0, pageSize);
-    }
-
-    const lastDoc = docs.length > 0 ? docs[docs.length - 1] : null;
+    const products = sortProductsByClassSequence(displayPairs.map((item) => item.product));
 
     return {
       products,
       lastDoc,
       hasMore,
+      totalFilteredCount: hasMore ? undefined : products.length,
     };
   } catch (error) {
     console.error('Error fetching paginated products:', error);
@@ -396,6 +504,7 @@ export const createProduct = async (
   if (newProduct.publisherName) {
     registerLocalPublisher(newProduct.publisherName);
   }
+  clearProductSearchCache();
 
   await logAuditEvent(
     'CREATE_PRODUCT',
@@ -621,6 +730,7 @@ export const updateProduct = async (
   if (updatedDocData.publisherName) {
     registerLocalPublisher(updatedDocData.publisherName);
   }
+  clearProductSearchCache();
 
   await logAuditEvent(
     'UPDATE_PRODUCT',
@@ -647,6 +757,7 @@ export const toggleProductStatus = async (
     isActive,
     updatedAt: new Date().toISOString(),
   });
+  clearProductSearchCache();
 
   await updateInventorySummaryDeltas({
     productsDelta: isActive ? 1 : -1,
@@ -674,6 +785,7 @@ export const deleteProduct = async (
 
   const prodRef = doc(db, 'products', id);
   await deleteDoc(prodRef);
+  clearProductSearchCache();
 
   await updateInventorySummaryDeltas({
     productsDelta: existing.isActive ? -1 : 0,

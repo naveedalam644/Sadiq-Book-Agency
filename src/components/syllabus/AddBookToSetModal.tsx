@@ -9,6 +9,7 @@ import { getActivePublishers } from '../../services/publisherService';
 import { getActiveSeriesByPublisher } from '../../services/seriesService';
 import { STANDARD_CLASSES } from '../../services/syllabusService';
 import { formatCurrency } from '../../utils/formatters';
+import { matchesClassHierarchy } from '../../utils/purchaseFormHelpers';
 
 export interface AddBookToSetModalProps {
   isOpen: boolean;
@@ -53,11 +54,7 @@ export const AddBookToSetModal: React.FC<AddBookToSetModalProps> = ({
 
         let filtered = items;
         if (cls !== 'all') {
-          const target = cls.trim().toLowerCase();
-          filtered = filtered.filter((p) => {
-            const itemClass = (p.targetClass || p.className || '').trim().toLowerCase();
-            return itemClass === target;
-          });
+          filtered = filtered.filter((p) => matchesClassHierarchy(p, cls));
         }
 
         // Limit to top 30 matches for fast selection

@@ -8,6 +8,9 @@ import {
   query,
   where,
   limit,
+  startAfter,
+  type QueryDocumentSnapshot,
+  type DocumentData,
 } from 'firebase/firestore';
 import { db } from '../config/firebase';
 import type {
@@ -191,26 +194,32 @@ export const syncCustomerPortal = async (
       customer.portalEnabled = customer.portalEnabled !== false;
     }
 
-    // 1. Fetch customer sales/invoices
-    const salesQuery = query(
-      collection(db, 'sales'),
-      where('customerId', '==', customer.id),
-      limit(250)
-    );
-    const salesSnap = await getDocs(salesQuery);
-    const sales: SaleDocument[] = salesSnap.docs.map((d) => ({
+    const fetchCustomerDocsPaged = async (colName: string) => {
+      const collected: QueryDocumentSnapshot<DocumentData>[] = [];
+      let cursor: QueryDocumentSnapshot<DocumentData> | null = null;
+      for (let b = 0; b < 20; b++) {
+        const parts: any[] = [where('customerId', '==', customer.id)];
+        if (cursor) parts.push(startAfter(cursor));
+        parts.push(limit(250));
+        const snap = await getDocs(query(collection(db!, colName), ...parts));
+        if (snap.empty) break;
+        collected.push(...snap.docs);
+        if (snap.docs.length < 250) break;
+        cursor = snap.docs[snap.docs.length - 1];
+      }
+      return collected;
+    };
+
+    // 1. Fetch ALL customer sales/invoices (across cursor pages so >250 bills are preserved)
+    const salesDocs = await fetchCustomerDocsPaged('sales');
+    const sales: SaleDocument[] = salesDocs.map((d) => ({
       ...(d.data() as SaleDocument),
       id: d.id,
     }));
 
-    // 2. Fetch customer ledger entries
-    const ledgerQuery = query(
-      collection(db, 'customerLedger'),
-      where('customerId', '==', customer.id),
-      limit(250)
-    );
-    const ledgerSnap = await getDocs(ledgerQuery);
-    const ledger: CustomerLedgerDocument[] = ledgerSnap.docs.map((d) => ({
+    // 2. Fetch ALL customer ledger entries
+    const ledgerDocs = await fetchCustomerDocsPaged('customerLedger');
+    const ledger: CustomerLedgerDocument[] = ledgerDocs.map((d) => ({
       ...(d.data() as CustomerLedgerDocument),
       id: d.id,
     }));
@@ -258,6 +267,8 @@ export const syncCustomerPortal = async (
       const safeInvoice: CustomerPortalInvoiceSummary = {
         id: sale.id,
         invoiceNo: sale.invoiceNo,
+        subAccountId: sale.subAccountId || undefined,
+        subAccountName: sale.subAccountName || undefined,
         saleDate: sale.saleDate,
         createdAt: sale.createdAt || sale.sessionCreatedAt || undefined,
         dueDate: sale.dueDate,

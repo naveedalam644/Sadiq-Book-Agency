@@ -4,9 +4,15 @@ import { useAuth } from '../../hooks/useAuth';
 
 export interface HeaderProps {
   onToggleMobileNav: () => void;
+  isSidebarCollapsed?: boolean;
+  onExpandSidebar?: () => void;
 }
 
-export const Header: React.FC<HeaderProps> = ({ onToggleMobileNav }) => {
+export const Header: React.FC<HeaderProps> = ({
+  onToggleMobileNav,
+  isSidebarCollapsed = false,
+  onExpandSidebar,
+}) => {
   const { currentUser, logout } = useAuth();
 
   const businessName =
@@ -25,6 +31,18 @@ export const Header: React.FC<HeaderProps> = ({ onToggleMobileNav }) => {
           >
             <Menu className="w-5 h-5" />
           </button>
+
+          {isSidebarCollapsed && onExpandSidebar && (
+            <button
+              type="button"
+              onClick={onExpandSidebar}
+              title="Show Sidebar"
+              aria-label="Expand sidebar"
+              className="hidden lg:inline-flex items-center justify-center p-2 rounded-lg text-[#F5B51B] hover:text-white hover:bg-[#0A255B] border border-[#F5B51B]/30 transition focus:outline-none focus:ring-2 focus:ring-[#F5B51B] shrink-0 cursor-pointer"
+            >
+              <Menu className="w-5 h-5" />
+            </button>
+          )}
 
           <div className="flex items-center gap-2 min-w-0">
             <span className="font-extrabold text-white text-sm sm:text-base tracking-tight truncate">

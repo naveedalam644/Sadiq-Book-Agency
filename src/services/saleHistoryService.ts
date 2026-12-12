@@ -88,64 +88,114 @@ export const getSalesHistoryPaginated = async (
     // Default order by createdAt DESC
     constraints.push(orderBy('createdAt', 'desc'));
 
-    if (cursorDoc) {
-      constraints.push(startAfter(cursorDoc));
-    }
+    const hasInMemoryFilters = Boolean(
+      (filters.searchTerm && filters.searchTerm.trim()) ||
+      filters.startDate ||
+      filters.endDate
+    );
+    const term = filters.searchTerm?.trim().toLowerCase() || '';
+    const startYMD = filters.startDate ? filters.startDate.split('T')[0] : '';
+    const endYMD = filters.endDate ? filters.endDate.split('T')[0] : '';
 
-    constraints.push(limit(pageSize + 1));
+    // When text/date filters are applied client-side, scan forward in bounded batches
+    // so older Sub-Shop/customer invoices beyond the newest 20 records are still found.
+    const batchSize = hasInMemoryFilters ? Math.max(pageSize * 3, 60) : (pageSize + 1);
+    const maxBatches = hasInMemoryFilters ? 12 : 1;
 
-    const q = query(salesRef, ...constraints);
-    const snap = await getDocs(q);
+    const collectedSales: SaleDocument[] = [];
+    let scanCursor = cursorDoc;
+    let hasMore = false;
+    let nextCursor: QueryDocumentSnapshot<DocumentData> | null = null;
 
-    let docs = snap.docs;
-    const hasMore = docs.length > pageSize;
-    if (hasMore) {
-      docs = docs.slice(0, pageSize);
-    }
-
-    let sales: SaleDocument[] = docs.map((d) => {
-      const data = d.data() as any;
-      let normalizedCreatedAt = data.createdAt;
-      if (data.createdAt?.toDate) {
-        normalizedCreatedAt = data.createdAt.toDate().toISOString();
-      } else if (typeof data.createdAt !== 'string') {
-        normalizedCreatedAt = new Date(parseSafeTimestamp(data.createdAt)).toISOString();
+    for (let batch = 0; batch < maxBatches; batch++) {
+      const batchConstraints = [...constraints];
+      if (scanCursor) {
+        batchConstraints.push(startAfter(scanCursor));
       }
-      return {
-        ...data,
-        id: d.id,
-        createdAt: normalizedCreatedAt,
-      };
-    });
+      batchConstraints.push(limit(batchSize));
 
-    // Client-side text filter for fuzzy invoice search or customer name filter
-    if (filters.searchTerm && filters.searchTerm.trim()) {
-      const term = filters.searchTerm.trim().toLowerCase();
-      sales = sales.filter(
-        (s) =>
-          s.invoiceNo.toLowerCase().includes(term) ||
-          s.customerName.toLowerCase().includes(term) ||
-          (s.terminalId && s.terminalId.toLowerCase().includes(term))
-      );
-    }
+      const q = query(salesRef, ...batchConstraints);
+      const snap = await getDocs(q);
+      if (snap.empty) {
+        hasMore = false;
+        nextCursor = null;
+        break;
+      }
 
-    if (filters.startDate) {
-      const startYMD = filters.startDate.split('T')[0];
-      sales = sales.filter((s) => getInvoiceBusinessDate(s) >= startYMD);
-    }
+      const rawDocs = snap.docs;
+      const mappedSales: Array<{ docSnap: QueryDocumentSnapshot<DocumentData>; sale: SaleDocument }> = rawDocs.map((d) => {
+        const data = d.data() as any;
+        let normalizedCreatedAt = data.createdAt;
+        if (data.createdAt?.toDate) {
+          normalizedCreatedAt = data.createdAt.toDate().toISOString();
+        } else if (typeof data.createdAt !== 'string') {
+          normalizedCreatedAt = new Date(parseSafeTimestamp(data.createdAt)).toISOString();
+        }
+        return {
+          docSnap: d,
+          sale: {
+            ...data,
+            id: d.id,
+            createdAt: normalizedCreatedAt,
+          } as SaleDocument,
+        };
+      });
 
-    if (filters.endDate) {
-      const endYMD = filters.endDate.split('T')[0];
-      sales = sales.filter((s) => getInvoiceBusinessDate(s) <= endYMD);
+      if (!hasInMemoryFilters) {
+        hasMore = rawDocs.length > pageSize;
+        const pageItems = hasMore ? mappedSales.slice(0, pageSize) : mappedSales;
+        collectedSales.push(...pageItems.map((x) => x.sale));
+        nextCursor = hasMore && pageItems.length > 0 ? pageItems[pageItems.length - 1].docSnap : null;
+        break;
+      }
+
+      let reachedLimitInBatch = false;
+      for (const item of mappedSales) {
+        const s = item.sale;
+        if (term) {
+          const matchesText =
+            s.invoiceNo.toLowerCase().includes(term) ||
+            s.customerName.toLowerCase().includes(term) ||
+            (s.subAccountName && s.subAccountName.toLowerCase().includes(term)) ||
+            (s.terminalId && s.terminalId.toLowerCase().includes(term));
+          if (!matchesText) continue;
+        }
+        const businessDate = getInvoiceBusinessDate(s);
+        if (startYMD && businessDate < startYMD) continue;
+        if (endYMD && businessDate > endYMD) continue;
+
+        collectedSales.push(s);
+        if (collectedSales.length > pageSize) {
+          reachedLimitInBatch = true;
+          break;
+        }
+      }
+
+      if (reachedLimitInBatch) {
+        // Keep exact cursor just before the overflow item
+        const lastIncluded = collectedSales.pop()!;
+        const lastDocEntry = mappedSales.find((m) => m.sale.id === lastIncluded.id);
+        hasMore = true;
+        nextCursor = lastDocEntry ? lastDocEntry.docSnap : rawDocs[rawDocs.length - 1];
+        break;
+      }
+
+      if (rawDocs.length < batchSize) {
+        hasMore = false;
+        nextCursor = null;
+        break;
+      }
+
+      scanCursor = rawDocs[rawDocs.length - 1];
+      hasMore = batch === maxBatches - 1;
+      nextCursor = hasMore ? scanCursor : null;
     }
 
     // Deterministic descending sort: newest valid createdAt first; future-clock anomalies placed after current invoices
-    sales.sort((a, b) => compareSalesNewestFirst(a, b));
-
-    const nextCursor = hasMore ? docs[docs.length - 1] : null;
+    collectedSales.sort((a, b) => compareSalesNewestFirst(a, b));
 
     return {
-      sales,
+      sales: collectedSales,
       hasMore,
       nextCursor,
     };

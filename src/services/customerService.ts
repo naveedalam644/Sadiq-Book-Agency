@@ -409,6 +409,18 @@ export const deleteCustomer = async (
   const existing = await getCustomerById(id);
   if (!existing) return;
 
+  // Prevent orphaning historical invoices or Khata ledger records
+  const [linkedSalesSnap, linkedLedgerSnap] = await Promise.all([
+    getDocs(query(collection(db, 'sales'), where('customerId', '==', id), limit(1))),
+    getDocs(query(collection(db, 'customerLedger'), where('customerId', '==', id), limit(1))),
+  ]);
+
+  if (!linkedSalesSnap.empty || !linkedLedgerSnap.empty || (Number(existing.currentBalance) || 0) !== 0) {
+    throw new Error(
+      `Cannot delete "${existing.shopName || existing.name}": historical invoices, Khata ledger entries, or an active balance exist on this account. Deactivate the customer instead so Sub-Shop & invoice history stays intact.`
+    );
+  }
+
   const docRef = doc(db, 'customers', id);
   await deleteDoc(docRef);
   invalidateCustomerCache();

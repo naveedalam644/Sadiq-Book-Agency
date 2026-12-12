@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { NavLink, useLocation, useNavigate } from 'react-router-dom';
 import {
   LayoutDashboard,
@@ -9,6 +9,7 @@ import {
   Wallet,
   BarChart3,
   LogOut,
+  ChevronLeft,
   ChevronRight,
   ChevronDown,
   ShieldCheck,
@@ -34,6 +35,8 @@ import type { CategoryDocument } from '../../types/database';
 
 export interface SidebarProps {
   onNavigate?: () => void;
+  onCollapse?: () => void;
+  isCollapsed?: boolean;
   className?: string;
 }
 
@@ -44,12 +47,27 @@ interface NavItem {
   enabled: boolean;
 }
 
-export const Sidebar: React.FC<SidebarProps> = ({ onNavigate, className = '' }) => {
+export const Sidebar: React.FC<SidebarProps> = ({
+  onNavigate,
+  onCollapse,
+  isCollapsed = false,
+  className = '',
+}) => {
   const { logout, currentUser } = useAuth();
   const { isSessionUnlocked, lockAll } = useAdminLock();
   const { success, error: toastError } = useToast();
   const location = useLocation();
   const navigate = useNavigate();
+  const asideRef = useRef<HTMLElement>(null);
+
+  useEffect(() => {
+    const el = asideRef.current as (HTMLElement & { inert: boolean }) | null;
+    if (!el) return;
+    if (isCollapsed && el.contains(document.activeElement)) {
+      (document.activeElement as HTMLElement | null)?.blur?.();
+    }
+    el.inert = Boolean(isCollapsed);
+  }, [isCollapsed]);
 
   // State for Add Product & Admin Unlock modals
   const [isAddProductModalOpen, setIsAddProductModalOpen] = useState(false);
@@ -255,11 +273,13 @@ export const Sidebar: React.FC<SidebarProps> = ({ onNavigate, className = '' }) 
   return (
     <>
       <aside
+        ref={asideRef}
+        aria-hidden={isCollapsed}
         className={`flex flex-col h-full bg-[#071F49] text-slate-200 w-64 select-none border-r border-[#0E2E70] shadow-xl ${className}`}
       >
         {/* Brand Header with Sadiq Book Agency Logo */}
         <div className="p-4 border-b border-[#0E2E70]/90 bg-[#04122C]/40">
-          <div className="flex items-center gap-3">
+          <div className="flex items-center gap-2.5">
             <div className="w-12 h-12 rounded-xl bg-white p-1 flex items-center justify-center shrink-0 shadow-md ring-2 ring-[#F5B51B]/40">
               <img
                 src="/images/sadiq-book-agency-logo.png"
@@ -275,6 +295,20 @@ export const Sidebar: React.FC<SidebarProps> = ({ onNavigate, className = '' }) 
                 Notebooks • Registers • Stationery
               </p>
             </div>
+            {onCollapse && (
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.currentTarget.blur();
+                  onCollapse();
+                }}
+                title="Collapse Sidebar"
+                aria-label="Collapse sidebar"
+                className="p-1.5 rounded-lg text-slate-300 hover:text-[#F5B51B] hover:bg-[#0A255B] border border-transparent hover:border-[#F5B51B]/30 transition focus:outline-none focus:ring-2 focus:ring-[#F5B51B] shrink-0 cursor-pointer"
+              >
+                <ChevronLeft className="w-4 h-4" />
+              </button>
+            )}
           </div>
         </div>
 

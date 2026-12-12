@@ -288,19 +288,22 @@ assert.ok(
 );
 console.log('✓ Test 8 Passed: Author fallback when skipped verified.');
 
-// Test 9: getProductsPaginated query expansion
-console.log('Test 9: Verifying getProductsPaginated query limit expansion...');
+// Test 9: getProductsPaginated indexed hierarchy & unbounded scan parity
+console.log('Test 9: Verifying getProductsPaginated indexed hierarchy and cursor scan...');
 assert.ok(
-  productServiceContent.includes('const hasSpecificFilter = Boolean') &&
-    productServiceContent.includes('const queryLimit = hasSpecificFilter ? 500 : (pageSize + 1);'),
-  'getProductsPaginated must expand query limit to 500 when specific filters are applied'
+  productServiceContent.includes('fetchAllBySingleEqualityField') &&
+    productServiceContent.includes('collectExactCodeMatches') &&
+    productServiceContent.includes('matchesProductFilters'),
+  'getProductsPaginated must query by publisherId/seriesId directly, support exact SKU/Barcode/QR lookup, and scan past 500 docs safely'
 );
+const helpersContent = fs.readFileSync(path.resolve('src/utils/purchaseFormHelpers.ts'), 'utf8');
 assert.ok(
-  productServiceContent.includes('matchesPublisherHierarchy(p, filters.publisherId)') &&
-    productServiceContent.includes('matchesClassHierarchy(p, filters.targetClass)'),
+  helpersContent.includes('matchesPublisherHierarchy(product, filters.publisherId)') &&
+    helpersContent.includes('matchesClassHierarchy(product, filters.targetClass)') &&
+    productServiceContent.includes('matchesProductFilters'),
   'getProductsPaginated must use intelligent publisher & class hierarchy matching'
 );
-console.log('✓ Test 9 Passed: getProductsPaginated query expansion verified.');
+console.log('✓ Test 9 Passed: getProductsPaginated indexed hierarchy and cursor scan verified.');
 
 // Test 10: POS.tsx intelligent search & hierarchy integration
 console.log('Test 10: Verifying POS.tsx intelligent search & hierarchy integration...');

@@ -91,6 +91,8 @@ export interface CustomerPortalInvoiceItem {
 export interface CustomerPortalInvoiceSummary {
   id: string;
   invoiceNo: string;
+  subAccountId?: string;
+  subAccountName?: string;
   saleDate: string;
   createdAt?: string;
   dueDate?: string;

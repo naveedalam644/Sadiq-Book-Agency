@@ -35,7 +35,6 @@ import { WhatsAppIcon } from '../components/common/WhatsAppIcon';
 import { useAuth } from '../hooks/useAuth';
 import { usePOSCart } from '../hooks/usePOSCart';
 import {
-  searchProductsByName,
   searchProductBySku,
   searchProductByBarcodeOrSku,
   getProductsByHierarchy,
@@ -401,6 +400,37 @@ export const POS: React.FC = () => {
   // ---------------------------------------------------------------------------------
   // SEARCH & HIERARCHY EXECUTION
   // ---------------------------------------------------------------------------------
+  const formatPosSearchResults = useCallback(
+    (
+      products: ProductDocument[],
+      category: 'book' | 'notebook_register' | 'all',
+      nbSheets: string,
+      nbSize: string
+    ): ProductSearchResult[] => {
+      let filtered: ProductSearchResult[] = products.map((p) => ({
+        ...p,
+        publisherName: p.publisherName || p.authorOrPublisher || 'Standard',
+      }));
+
+      if (category === 'notebook_register') {
+        if (nbSheets !== 'all') {
+          filtered = filtered.filter(
+            (p) =>
+              p.notebookSheets === nbSheets ||
+              p.notebookSheets?.trim().toLowerCase() === nbSheets.toLowerCase()
+          );
+        }
+        if (nbSize !== 'all') {
+          filtered = filtered.filter(
+            (p) => p.notebookSize?.trim().toLowerCase() === nbSize.trim().toLowerCase()
+          );
+        }
+      }
+      return filtered;
+    },
+    []
+  );
+
   const executeSearch = useCallback(
     async (
       text: string,
@@ -468,10 +498,10 @@ export const POS: React.FC = () => {
       // 2. Query text entered (>= 2 characters)
       setIsSearching(true);
       try {
-        // 2a. Check if exact SKU matches first (e.g. BK-SIN-001 or NB-A4-100)
-        if (clean.includes('-') || clean.toUpperCase() === clean) {
+        // 2a. Check if exact structured SKU matches first (e.g. BK-SIN-001 or NB-A4-100)
+        if (/[0-9-]/.test(clean)) {
           const exact = await searchProductBySku(clean);
-          if (exact) {
+          if (exact && exact.isActive !== false) {
             let matches = true;
             if (overrideCategory === 'book') {
               if (hasPub && !matchesPublisherHierarchy(exact, pubId)) matches = false;
@@ -512,25 +542,12 @@ export const POS: React.FC = () => {
           100
         );
 
-        let filtered: ProductSearchResult[] = res.products.map((p) => ({
-          ...p,
-          publisherName: p.publisherName || p.authorOrPublisher || 'Standard',
-        }));
-
-        if (overrideCategory === 'notebook_register') {
-          if (nbSheets !== 'all') {
-            filtered = filtered.filter(
-              (p) =>
-                p.notebookSheets === nbSheets ||
-                p.notebookSheets?.trim().toLowerCase() === nbSheets.toLowerCase()
-            );
-          }
-          if (nbSize !== 'all') {
-            filtered = filtered.filter(
-              (p) => p.notebookSize?.trim().toLowerCase() === nbSize.trim().toLowerCase()
-            );
-          }
-        }
+        const filtered = formatPosSearchResults(
+          res.products,
+          overrideCategory,
+          nbSheets,
+          nbSize
+        );
 
         setSearchResults(filtered);
         setHasMore(res.hasMore);
@@ -541,7 +558,7 @@ export const POS: React.FC = () => {
         setIsSearching(false);
       }
     },
-    []
+    [formatPosSearchResults]
   );
 
   const debouncedSearchRef = useRef(debounceSearch(executeSearch, 300));
@@ -684,28 +701,32 @@ export const POS: React.FC = () => {
       const nbSize = selectedNbSizeRef.current;
 
       if (searchTerm.trim().length >= 2) {
-        const res = await searchProductsByName(searchTerm.trim(), nextCursor);
-        let filtered = res.products;
-        if (currentCat === 'book') {
-          if (hasPub) filtered = filtered.filter((p) => matchesPublisherHierarchy(p, pubId));
-          if (hasSer) filtered = filtered.filter((p) => matchesSeriesHierarchy(p, serId));
-          if (hasClass) {
-            const cls = targetCls.toLowerCase().trim();
-            filtered = filtered.filter((p) =>
-              (p.targetClass && p.targetClass.toLowerCase().trim() === cls) ||
-              (p.className && p.className.toLowerCase().trim() === cls) ||
-              (p.edition && p.edition.toLowerCase().includes(cls)) ||
-              (p.title && p.title.toLowerCase().includes(cls))
-            );
-          }
-        } else if (currentCat === 'notebook_register') {
-          if (nbClass !== 'all') filtered = filtered.filter((p) => p.classification === nbClass);
-          if (nbSheets !== 'all') filtered = filtered.filter((p) => p.notebookSheets === nbSheets);
-          if (nbSize !== 'all') filtered = filtered.filter((p) => p.notebookSize?.toLowerCase() === nbSize.toLowerCase());
-        }
+        const res = await getProductsPaginated(
+          {
+            status: 'active',
+            searchTerm: searchTerm.trim(),
+            classification:
+              currentCat === 'book'
+                ? 'book'
+                : currentCat === 'notebook_register'
+                ? (nbClass !== 'all' ? nbClass : undefined)
+                : undefined,
+            publisherId: hasPub ? pubId : undefined,
+            seriesId: hasSer ? serId : undefined,
+            targetClass: hasClass ? targetCls : undefined,
+          },
+          nextCursor,
+          100
+        );
+        const filtered = formatPosSearchResults(
+          res.products,
+          currentCat,
+          nbSheets,
+          nbSize
+        );
         setSearchResults((prev) => [...prev, ...filtered]);
         setHasMore(res.hasMore);
-        setNextCursor(res.nextCursor);
+        setNextCursor(res.lastDoc);
       } else if (currentCat === 'book' && (hasPub || hasSer || hasClass)) {
         const res = await getProductsByHierarchy(
           hasPub ? pubId : undefined,

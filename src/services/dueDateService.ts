@@ -7,6 +7,9 @@ import {
   query,
   where,
   limit,
+  startAfter,
+  type QueryDocumentSnapshot,
+  type DocumentData,
 } from 'firebase/firestore';
 import { db } from '../config/firebase';
 import type {
@@ -20,6 +23,7 @@ import type {
 import { logAuditEvent } from './auditService';
 import { invalidateReceivablesCache } from './financialReportService';
 import { getBusinessTodayYMD, getInvoiceBusinessDate } from '../utils/formatters';
+import { buildSettledNonCreditInvoiceItems } from '../utils/subAccountHelpers';
 
 /**
  * Standard rounding helper to guarantee 2 decimal places.
@@ -415,9 +419,61 @@ export function allocateCustomerInvoicesFifo(
   return items;
 }
 
+const CUSTOMER_FETCH_BATCH_SIZE = 250;
+const MAX_CUSTOMER_FETCH_BATCHES = 20;
+
+async function fetchAllDocsByCustomerId(
+  collectionName: string,
+  customerId: string
+): Promise<QueryDocumentSnapshot<DocumentData>[]> {
+  if (!db) return [];
+  const allDocs: QueryDocumentSnapshot<DocumentData>[] = [];
+  let cursor: QueryDocumentSnapshot<DocumentData> | null = null;
+
+  for (let batch = 0; batch < MAX_CUSTOMER_FETCH_BATCHES; batch++) {
+    const constraints: any[] = [where('customerId', '==', customerId)];
+    if (cursor) {
+      constraints.push(startAfter(cursor));
+    }
+    constraints.push(limit(CUSTOMER_FETCH_BATCH_SIZE));
+
+    const snap = await getDocs(query(collection(db, collectionName), ...constraints));
+    if (snap.empty) break;
+
+    allDocs.push(...snap.docs);
+    if (snap.docs.length < CUSTOMER_FETCH_BATCH_SIZE) break;
+    cursor = snap.docs[snap.docs.length - 1];
+  }
+
+  return allDocs;
+}
+
 /**
- * Fetches all credit sales and ledger records for a customer and returns
- * itemized invoices with FIFO balances and due dates.
+ * Builds the complete chronological invoice history (credit invoices with FIFO balances
+ * PLUS settled cash/bank-transfer invoices so no sub-shop or paid bill is hidden).
+ */
+export function buildCustomerInvoiceHistoryItems(
+  sales: SaleDocument[],
+  ledgerEntries: CustomerLedgerDocument[] = [],
+  customerBalance: number,
+  asOfDate?: string
+): CustomerInvoiceFifoItem[] {
+  const creditItems = allocateCustomerInvoicesFifo(sales, ledgerEntries, customerBalance, asOfDate);
+  const creditSaleIds = new Set(creditItems.map((item) => item.sale.id || item.sale.invoiceNo));
+  const nonCreditItems = buildSettledNonCreditInvoiceItems(sales, creditSaleIds);
+
+  return [...creditItems, ...nonCreditItems].sort((a, b) => {
+    const dateA = getInvoiceBusinessDate(a.sale);
+    const dateB = getInvoiceBusinessDate(b.sale);
+    const dateComp = dateA.localeCompare(dateB);
+    if (dateComp !== 0) return dateComp;
+    return a.sale.invoiceNo.localeCompare(b.sale.invoiceNo);
+  });
+}
+
+/**
+ * Fetches all sales and ledger records for a customer (across paginated batches so >200
+ * historical invoices are never truncated) and returns itemized invoices with FIFO balances.
  */
 export async function getCustomerInvoicesWithFifoBalances(
   customerId: string,
@@ -426,28 +482,15 @@ export async function getCustomerInvoicesWithFifoBalances(
 ): Promise<CustomerInvoiceFifoItem[]> {
   if (!db || !customerId) return [];
 
-  // Query sales for customer
-  const salesQuery = query(
-    collection(db, 'sales'),
-    where('customerId', '==', customerId),
-    limit(200)
-  );
-
-  const ledgerQuery = query(
-    collection(db, 'customerLedger'),
-    where('customerId', '==', customerId),
-    limit(200)
-  );
-
-  const [salesSnap, ledgerSnap] = await Promise.all([
-    getDocs(salesQuery),
-    getDocs(ledgerQuery),
+  const [salesDocs, ledgerDocs] = await Promise.all([
+    fetchAllDocsByCustomerId('sales', customerId),
+    fetchAllDocsByCustomerId('customerLedger', customerId),
   ]);
 
-  const sales = salesSnap.docs.map((d) => d.data() as SaleDocument);
-  const ledgerEntries = ledgerSnap.docs.map((d) => d.data() as CustomerLedgerDocument);
+  const sales = salesDocs.map((d) => ({ ...(d.data() as SaleDocument), id: d.id }));
+  const ledgerEntries = ledgerDocs.map((d) => ({ ...(d.data() as CustomerLedgerDocument), id: d.id }));
 
-  return allocateCustomerInvoicesFifo(sales, ledgerEntries, customerBalance, asOfDate);
+  return buildCustomerInvoiceHistoryItems(sales, ledgerEntries, customerBalance, asOfDate);
 }
 
 export interface OverdueReceivablesSummary {

@@ -69,6 +69,10 @@ import type { ProductDocument } from '../../types/database';
 import { EditDueDateModal } from '../sales/EditDueDateModal';
 import { CustomerBillModal } from './CustomerBillModal';
 import { formatCurrency, formatDate, getInvoiceBusinessDate } from '../../utils/formatters';
+import {
+  doesSaleBelongToSubAccount,
+  isSaleAssignedToAnySubAccount,
+} from '../../utils/subAccountHelpers';
 
 export interface CustomerDetailModalProps {
   isOpen: boolean;
@@ -544,6 +548,8 @@ export const CustomerDetailModal: React.FC<CustomerDetailModalProps> = ({
   useEffect(() => {
     if (isOpen && customer) {
       setActiveTab('overview');
+      setSubAccountFilter('all');
+      setInvoiceFilter('all_outstanding');
       loadCustomerDetails();
     }
   }, [isOpen, customer, loadCustomerDetails]);
@@ -556,11 +562,16 @@ export const CustomerDetailModal: React.FC<CustomerDetailModalProps> = ({
   const isOverCreditLimit = creditLimit > 0 && currentBal > creditLimit;
 
   const filteredInvoices = invoices.filter((inv) => {
+    const allSubs = customer.subAccounts || [];
     if (subAccountFilter !== 'all') {
       if (subAccountFilter === 'direct') {
-        if (inv.sale.subAccountId) return false;
-      } else if (inv.sale.subAccountId !== subAccountFilter) {
-        return false;
+        if (isSaleAssignedToAnySubAccount(inv.sale, allSubs)) return false;
+      } else {
+        const targetSub = allSubs.find((s) => s.id === subAccountFilter);
+        const matchesSub = targetSub
+          ? doesSaleBelongToSubAccount(inv.sale, targetSub, allSubs)
+          : inv.sale.subAccountId === subAccountFilter;
+        if (!matchesSub) return false;
       }
     }
     if (invoiceFilter === 'all_outstanding') return inv.remainingBalance > 0;
@@ -1005,10 +1016,10 @@ export const CustomerDetailModal: React.FC<CustomerDetailModalProps> = ({
               <div className="p-3 bg-slate-50 border border-slate-200 rounded-xl">
                 <span className="text-[10px] font-bold uppercase text-slate-500 block">Total Sub-Shop Invoices</span>
                 <span className="text-lg font-black text-slate-900 block mt-0.5">
-                  {invoices.filter((i) => Boolean(i.sale.subAccountId)).length} Bills
+                  {invoices.filter((i) => isSaleAssignedToAnySubAccount(i.sale, customer.subAccounts || [])).length} Bills
                 </span>
                 <span className="text-[10px] text-slate-500">
-                  Total Billed: {formatCurrency(invoices.filter((i) => Boolean(i.sale.subAccountId)).reduce((sum, i) => sum + (i.sale.grandTotal || 0), 0))}
+                  Total Billed: {formatCurrency(invoices.filter((i) => isSaleAssignedToAnySubAccount(i.sale, customer.subAccounts || [])).reduce((sum, i) => sum + (i.sale.grandTotal || 0), 0))}
                 </span>
               </div>
               <div className="p-3 bg-rose-50/60 border border-rose-200 rounded-xl">
@@ -1017,7 +1028,7 @@ export const CustomerDetailModal: React.FC<CustomerDetailModalProps> = ({
                   {formatCurrency(
                     Math.round(
                       (invoices
-                        .filter((i) => Boolean(i.sale.subAccountId))
+                        .filter((i) => isSaleAssignedToAnySubAccount(i.sale, customer.subAccounts || []))
                         .reduce((sum, i) => sum + (i.remainingBalance || 0), 0) +
                         (customer.subAccounts || []).reduce(
                           (sum, sub) => sum + (Number(sub.openingBalance) || 0),
@@ -1055,7 +1066,10 @@ export const CustomerDetailModal: React.FC<CustomerDetailModalProps> = ({
                       </tr>
                     ) : (
                       customer.subAccounts.map((sub) => {
-                        const subInvs = invoices.filter((i) => i.sale.subAccountId === sub.id);
+                        const allSubs = customer.subAccounts || [];
+                        const subInvs = invoices.filter((i) =>
+                          doesSaleBelongToSubAccount(i.sale, sub, allSubs)
+                        );
                         const billedTotal = subInvs.reduce((sum, i) => sum + (i.sale.grandTotal || 0), 0);
                         const openingBal = Number(sub.openingBalance) || 0;
                         const debtTotal = Math.round((subInvs.reduce((sum, i) => sum + (i.remainingBalance || 0), 0) + openingBal) * 100) / 100;
@@ -1091,6 +1105,11 @@ export const CustomerDetailModal: React.FC<CustomerDetailModalProps> = ({
                                 type="button"
                                 onClick={() => {
                                   setSubAccountFilter(sub.id);
+                                  if (subInvs.length > 0 && subInvs.every((i) => i.remainingBalance <= 0)) {
+                                    setInvoiceFilter('paid');
+                                  } else {
+                                    setInvoiceFilter('all_outstanding');
+                                  }
                                   setActiveTab('invoices');
                                 }}
                                 className="px-2 py-1 text-[10.5px] font-bold text-blue-700 bg-blue-50 hover:bg-blue-100 rounded border border-blue-200 transition cursor-pointer"
@@ -1264,10 +1283,12 @@ export const CustomerDetailModal: React.FC<CustomerDetailModalProps> = ({
                     className="bg-white border border-blue-200 rounded px-1.5 py-0.5 text-xs font-semibold text-slate-800 focus:outline-none focus:ring-1 focus:ring-blue-500"
                   >
                     <option value="all">All Invoices ({invoices.length})</option>
-                    <option value="direct">Direct (Main Shop) ({invoices.filter((i) => !i.sale.subAccountId).length})</option>
+                    <option value="direct">
+                      Direct (Main Shop) ({invoices.filter((i) => !isSaleAssignedToAnySubAccount(i.sale, customer.subAccounts || [])).length})
+                    </option>
                     {customer.subAccounts?.map((sub) => (
                       <option key={sub.id} value={sub.id}>
-                        {sub.name} ({invoices.filter((i) => i.sale.subAccountId === sub.id).length})
+                        {sub.name} ({invoices.filter((i) => doesSaleBelongToSubAccount(i.sale, sub, customer.subAccounts || [])).length})
                       </option>
                     ))}
                   </select>
