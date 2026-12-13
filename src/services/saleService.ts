@@ -1288,6 +1288,8 @@ export interface UpdateSaleInvoiceParams {
   dueDate?: string;
   notes?: string;
   reason?: string;
+  paymentTreatment?: 'keep' | 'add_to_khata' | 'paid';
+  paidPaymentMode?: 'cash' | 'bank_transfer';
   editSessionId?: string;
   userId?: string;
   userEmail?: string;
@@ -1333,6 +1335,8 @@ export const updateSaleInvoiceTransaction = async (
     dueDate,
     notes,
     reason,
+    paymentTreatment = 'keep',
+    paidPaymentMode = 'cash',
     editSessionId,
     userId = 'system',
     userEmail = 'admin@sadiqbookagency.com',
@@ -1368,6 +1372,25 @@ export const updateSaleInvoiceTransaction = async (
     throw new Error(`Invoice #${cleanInvoiceNo} not found.`);
   }
   const preSale = preSaleSnap.data() as SaleDocument;
+
+  if (paymentTreatment === 'add_to_khata' || paymentTreatment === 'paid') {
+    const linkedPaymentsSnap = await getDocs(
+      query(
+        collection(db, 'customerLedger'),
+        where('referenceInvoiceNo', '==', cleanInvoiceNo)
+      )
+    );
+    const hasLinkedInvoicePayments = linkedPaymentsSnap.docs.some((d) => {
+      const entry = d.data() as CustomerLedgerDocument;
+      return entry.entryType === 'credit' && (Number(entry.amount) || 0) > 0;
+    });
+    if (hasLinkedInvoicePayments) {
+      throw new Error(
+        `Invoice #${cleanInvoiceNo} already has linked customer Khata payment or return entries in the ledger. Cannot switch its payment treatment directly without creating inconsistent records.`
+      );
+    }
+  }
+
   const allCandidateProductIds = Array.from(
     new Set([
       ...(preSale.items || []).map((it) => it.productId).filter(Boolean),
@@ -1433,18 +1456,37 @@ export const updateSaleInvoiceTransaction = async (
       ledgerSnap = await transaction.get(ledgerRef);
     }
 
-    // 2. Payments Already Recorded Safety Check
+    const payRef = doc(db!, 'payments', `PAY_${cleanInvoiceNo}`);
+    const paySnap = await transaction.get(payRef);
+
+    // 2. Payment Treatment & Recorded Payment Safety Checks
     const initialPaymentApplied = roundSaleMoney(oldSale.paymentApplied || 0);
-    if (roundedGrandTotal < initialPaymentApplied) {
+    const oldKhataDebt = roundSaleMoney(
+      oldSale.balanceAddedToCredit !== undefined
+        ? Number(oldSale.balanceAddedToCredit) || 0
+        : oldSale.paymentMethod === 'credit'
+        ? Math.max(0, Number(oldSale.grandTotal || 0) - initialPaymentApplied)
+        : 0
+    );
+
+    if (paymentTreatment === 'add_to_khata' && !targetCustId) {
       throw new Error(
-        `The updated invoice total (PKR ${roundedGrandTotal.toFixed(2)}) cannot be less than the cash payment already received on this invoice (PKR ${initialPaymentApplied.toFixed(2)}). To refund money, please process a formal sales return.`
+        'Walk-in cash invoices without a registered customer Khata account cannot be changed to Added to Khata.'
       );
     }
 
-    if (!targetCustId && roundedGrandTotal > initialPaymentApplied) {
-      throw new Error(
-        `Walk-in cash invoices without a customer Khata account cannot carry unpaid credit balance (New Total PKR ${roundedGrandTotal.toFixed(2)} > Paid PKR ${initialPaymentApplied.toFixed(2)}).`
-      );
+    if (paymentTreatment === 'keep') {
+      if (roundedGrandTotal < initialPaymentApplied) {
+        throw new Error(
+          `The updated invoice total (PKR ${roundedGrandTotal.toFixed(2)}) cannot be less than the cash payment already received on this invoice (PKR ${initialPaymentApplied.toFixed(2)}). To refund money, please process a formal sales return.`
+        );
+      }
+
+      if (!targetCustId && roundedGrandTotal > initialPaymentApplied) {
+        throw new Error(
+          `Walk-in cash invoices without a customer Khata account cannot carry unpaid credit balance (New Total PKR ${roundedGrandTotal.toFixed(2)} > Paid PKR ${initialPaymentApplied.toFixed(2)}).`
+        );
+      }
     }
 
     // 3. Aggregate old & new quantities and depletions per productId
@@ -1650,15 +1692,51 @@ export const updateSaleInvoiceTransaction = async (
       transaction.set(moveRef, movement);
     }
 
-    // 6. Update Customer Khata Balance & Customer Ledger (if customer account exists)
+    // 6. Update Customer Khata Balance, Customer Ledger, and Payment Record atomically
     const deltaGrandTotal = roundSaleMoney(roundedGrandTotal - Number(oldSale.grandTotal || 0));
-    const newRemainingBalance = roundSaleMoney(Math.max(0, roundedGrandTotal - initialPaymentApplied));
+
+    let newPaymentApplied = initialPaymentApplied;
+    let newCashTendered = Number(oldSale.cashTendered) || 0;
+    let newChangeReturned = Number(oldSale.changeReturned) || 0;
+    let newRemainingBalance = roundSaleMoney(Math.max(0, roundedGrandTotal - initialPaymentApplied));
+    let newPaymentMethod: 'cash' | 'bank_transfer' | 'credit' = oldSale.paymentMethod || 'cash';
+    let newPaymentStatus: 'paid' | 'partial' | 'unpaid' =
+      newRemainingBalance <= 0
+        ? 'paid'
+        : initialPaymentApplied > 0
+        ? 'partial'
+        : 'unpaid';
+
+    if (paymentTreatment === 'add_to_khata') {
+      newPaymentApplied = 0;
+      newCashTendered = 0;
+      newChangeReturned = 0;
+      newRemainingBalance = roundedGrandTotal;
+      newPaymentMethod = 'credit';
+      newPaymentStatus = 'unpaid';
+    } else if (paymentTreatment === 'paid') {
+      newPaymentApplied = roundedGrandTotal;
+      newCashTendered = roundedGrandTotal;
+      newChangeReturned = 0;
+      newRemainingBalance = 0;
+      newPaymentMethod =
+        paidPaymentMode === 'bank_transfer'
+          ? 'bank_transfer'
+          : oldSale.paymentMethod === 'bank_transfer' && !paidPaymentMode
+          ? 'bank_transfer'
+          : 'cash';
+      newPaymentStatus = 'paid';
+    }
+
+    const deltaCustomerDebt = roundSaleMoney(newRemainingBalance - oldKhataDebt);
+    const effectiveSubName = subAccountName !== undefined ? subAccountName.trim() : oldSale.subAccountName;
+    const effectiveSubId = subAccountId !== undefined ? subAccountId : oldSale.subAccountId;
 
     if (customer && custRef) {
       const oldBalance = Number(customer.currentBalance) || 0;
-      const newCustomerBalance = roundSaleMoney(oldBalance + deltaGrandTotal);
+      const newCustomerBalance = roundSaleMoney(oldBalance + deltaCustomerDebt);
 
-      if (deltaGrandTotal !== 0) {
+      if (deltaCustomerDebt !== 0) {
         transaction.update(custRef, {
           currentBalance: newCustomerBalance,
           updatedAt: now,
@@ -1669,34 +1747,32 @@ export const updateSaleInvoiceTransaction = async (
         const curLedger = ledgerSnap.data() as CustomerLedgerDocument;
         const ledgerUpdate: Record<string, any> = {
           amount: newRemainingBalance,
-          runningBalance: roundSaleMoney((Number(curLedger.runningBalance) || 0) + deltaGrandTotal),
+          runningBalance: roundSaleMoney((Number(curLedger.runningBalance) || 0) + deltaCustomerDebt),
           updatedAt: now,
         };
         if (subAccountId && subAccountName) {
           ledgerUpdate.subAccountId = subAccountId;
           ledgerUpdate.subAccountName = subAccountName.trim();
-          ledgerUpdate.description = initialPaymentApplied > 0
-            ? `Sale Invoice #${cleanInvoiceNo} for ${subAccountName.trim()} (Bill: Rs. ${roundedGrandTotal}, Cash: Rs. ${initialPaymentApplied}, Khata: Rs. ${newRemainingBalance})`
-            : `Sale Invoice #${cleanInvoiceNo} for ${subAccountName.trim()}`;
         } else if (subAccountId === '') {
           ledgerUpdate.subAccountId = deleteField();
           ledgerUpdate.subAccountName = deleteField();
-          ledgerUpdate.description = initialPaymentApplied > 0
-            ? `Sale Invoice #${cleanInvoiceNo} (Bill: Rs. ${roundedGrandTotal}, Cash: Rs. ${initialPaymentApplied}, Khata: Rs. ${newRemainingBalance})`
-            : `Sale Invoice #${cleanInvoiceNo}`;
-        } else if (deltaGrandTotal !== 0) {
-          ledgerUpdate.description = subAccountName
-            ? (initialPaymentApplied > 0
-                ? `Sale Invoice #${cleanInvoiceNo} for ${subAccountName.trim()} (Bill: Rs. ${roundedGrandTotal}, Cash: Rs. ${initialPaymentApplied}, Khata: Rs. ${newRemainingBalance})`
-                : `Sale Invoice #${cleanInvoiceNo} for ${subAccountName.trim()}`)
-            : (initialPaymentApplied > 0
-                ? `Sale Invoice #${cleanInvoiceNo} (Bill: Rs. ${roundedGrandTotal}, Cash: Rs. ${initialPaymentApplied}, Khata: Rs. ${newRemainingBalance})`
+        }
+
+        if (newRemainingBalance <= 0) {
+          ledgerUpdate.description = effectiveSubName
+            ? `Sale Invoice #${cleanInvoiceNo} for ${effectiveSubName} (Marked Paid — Rs. ${roundedGrandTotal})`
+            : `Sale Invoice #${cleanInvoiceNo} (Marked Paid — Rs. ${roundedGrandTotal})`;
+        } else {
+          ledgerUpdate.description = effectiveSubName
+            ? (newPaymentApplied > 0
+                ? `Sale Invoice #${cleanInvoiceNo} for ${effectiveSubName} (Bill: Rs. ${roundedGrandTotal}, Cash: Rs. ${newPaymentApplied}, Khata: Rs. ${newRemainingBalance})`
+                : `Sale Invoice #${cleanInvoiceNo} for ${effectiveSubName}`)
+            : (newPaymentApplied > 0
+                ? `Sale Invoice #${cleanInvoiceNo} (Bill: Rs. ${roundedGrandTotal}, Cash: Rs. ${newPaymentApplied}, Khata: Rs. ${newRemainingBalance})`
                 : `Sale Invoice #${cleanInvoiceNo}`);
         }
         transaction.update(ledgerRef, ledgerUpdate);
       } else if (ledgerRef && newRemainingBalance > 0) {
-        const effectiveSubName = subAccountName?.trim() || oldSale.subAccountName;
-        const effectiveSubId = subAccountId || oldSale.subAccountId;
         const ledgerEntry: CustomerLedgerDocument = {
           id: ledgerRef.id,
           customerId: customer.id,
@@ -1706,11 +1782,11 @@ export const updateSaleInvoiceTransaction = async (
           ...(effectiveSubId ? { subAccountId: effectiveSubId } : {}),
           ...(effectiveSubName ? { subAccountName: effectiveSubName } : {}),
           description: effectiveSubName
-            ? (initialPaymentApplied > 0
-                ? `Sale Invoice #${cleanInvoiceNo} for ${effectiveSubName} (Bill: Rs. ${roundedGrandTotal}, Cash: Rs. ${initialPaymentApplied}, Khata: Rs. ${newRemainingBalance})`
+            ? (newPaymentApplied > 0
+                ? `Sale Invoice #${cleanInvoiceNo} for ${effectiveSubName} (Bill: Rs. ${roundedGrandTotal}, Cash: Rs. ${newPaymentApplied}, Khata: Rs. ${newRemainingBalance})`
                 : `Sale Invoice #${cleanInvoiceNo} for ${effectiveSubName}`)
-            : (initialPaymentApplied > 0
-                ? `Sale Invoice #${cleanInvoiceNo} (Bill: Rs. ${roundedGrandTotal}, Cash: Rs. ${initialPaymentApplied}, Khata: Rs. ${newRemainingBalance})`
+            : (newPaymentApplied > 0
+                ? `Sale Invoice #${cleanInvoiceNo} (Bill: Rs. ${roundedGrandTotal}, Cash: Rs. ${newPaymentApplied}, Khata: Rs. ${newRemainingBalance})`
                 : `Sale Invoice #${cleanInvoiceNo}`),
           amount: newRemainingBalance,
           runningBalance: newCustomerBalance,
@@ -1723,13 +1799,33 @@ export const updateSaleInvoiceTransaction = async (
       }
     }
 
-    // 7. Update Sale Document (preserving invoiceNo, saleDate, createdAt, paymentApplied)
-    const newPaymentStatus =
-      newRemainingBalance <= 0
-        ? 'paid'
-        : initialPaymentApplied > 0
-        ? 'partial'
-        : 'unpaid';
+    // Reconcile direct sale payment receipt so unpaid Khata invoices never count as cash received
+    // and newly Paid invoices create at most 1 authoritative receipt (never duplicates).
+    if (paymentTreatment === 'add_to_khata') {
+      if (paySnap.exists()) {
+        transaction.delete(payRef);
+      }
+    } else if (paymentTreatment === 'paid' && newPaymentApplied > 0) {
+      const paymentDoc: PaymentDocument = {
+        id: payRef.id,
+        receiptNo: `REC-${cleanInvoiceNo}`,
+        targetType: 'direct_sale',
+        referenceId: cleanInvoiceNo,
+        partyName: customer ? (customer.shopName || customer.name) : (oldSale.customerName || 'Walk-in'),
+        ...(effectiveSubId ? { subAccountId: effectiveSubId } : {}),
+        ...(effectiveSubName ? { subAccountName: effectiveSubName } : {}),
+        amount: newPaymentApplied,
+        paymentMode: newPaymentMethod === 'bank_transfer' ? 'bank_transfer' : 'cash',
+        receivedByUserId: userId,
+        paymentDate: oldSale.saleDate || getBusinessTodayYMD(),
+        notes: reason?.trim() || 'Invoice marked Paid during edit',
+        createdAt: paySnap.exists() ? ((paySnap.data() as PaymentDocument).createdAt || now) : now,
+        updatedAt: now,
+      };
+      transaction.set(payRef, paymentDoc);
+    }
+
+    // 7. Update Sale Document (preserving invoiceNo, saleDate, createdAt)
 
     const updatedSaleItems: SaleItem[] = items.map((it) => {
       const qty = Number(it.quantity) || 1;
@@ -1806,6 +1902,14 @@ export const updateSaleInvoiceTransaction = async (
       editedByEmail: userEmail,
       oldGrandTotal: Number(oldSale.grandTotal) || 0,
       newGrandTotal: roundedGrandTotal,
+      ...(paymentTreatment !== 'keep'
+        ? {
+            oldPaymentMethod: oldSale.paymentMethod,
+            newPaymentMethod,
+            oldPaymentStatus: oldSale.paymentStatus,
+            newPaymentStatus,
+          }
+        : {}),
       changedItems,
       reason: editReasonText,
     };
@@ -1816,7 +1920,11 @@ export const updateSaleInvoiceTransaction = async (
       subtotal: roundedSubtotal,
       totalDiscount: roundedTotalDiscount,
       grandTotal: roundedGrandTotal,
+      paymentApplied: newPaymentApplied,
+      cashTendered: newCashTendered,
+      changeReturned: newChangeReturned,
       balanceAddedToCredit: newRemainingBalance,
+      paymentMethod: newPaymentMethod,
       paymentStatus: newPaymentStatus,
       updatedAt: now,
       editHistory: [...(oldSale.editHistory || []), editHistoryEntry],

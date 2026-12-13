@@ -289,7 +289,8 @@ export const getProductsByHierarchy = async (
   seriesId?: string,
   targetClassOrCursor?: string | QueryDocumentSnapshot<DocumentData> | null,
   cursorDocArg: QueryDocumentSnapshot<DocumentData> | null = null,
-  customDb: Firestore | null = db
+  customDb: Firestore | null = db,
+  seriesName?: string
 ): Promise<ProductSearchResponse> => {
   let targetClass: string | undefined;
   let cursorDoc: QueryDocumentSnapshot<DocumentData> | null = cursorDocArg;
@@ -374,7 +375,7 @@ export const getProductsByHierarchy = async (
     products = products.filter((p) => matchesPublisherHierarchy(p, publisherId));
   }
   if (hasSer) {
-    products = products.filter((p) => matchesSeriesHierarchy(p, seriesId));
+    products = products.filter((p) => matchesSeriesHierarchy(p, seriesId, seriesName));
   }
   if (hasClass) {
     products = products.filter((p) => matchesClassHierarchy(p, targetClass));

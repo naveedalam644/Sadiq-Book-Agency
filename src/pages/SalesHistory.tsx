@@ -40,6 +40,7 @@ import { A4InvoiceModal } from '../components/pos/A4InvoiceModal';
 import { WhatsAppMessageModal } from '../components/common/WhatsAppMessageModal';
 import { buildInvoiceWhatsAppMessage, buildSalesReturnWhatsAppMessage } from '../utils/whatsappTemplates';
 import { compareSalesNewestFirst, formatDateTime12, formatInvoiceDisplay, formatInvoiceDisplayDateTime, getInvoiceBusinessDate } from '../utils/formatters';
+import { shouldShowItemDiscountPercentage, formatSaleItemDiscountPercent } from '../utils/invoiceDiscountDisplay';
 import { useAuth } from '../hooks/useAuth';
 
 export const SalesHistory: React.FC = () => {
@@ -768,7 +769,9 @@ export const SalesHistory: React.FC = () => {
                       <th className="py-2.5 px-3">Publisher</th>
                       <th className="py-2.5 px-3 text-center">Qty</th>
                       <th className="py-2.5 px-3 text-right">Original MRP</th>
-                      <th className="py-2.5 px-3 text-center">Disc %</th>
+                      {shouldShowItemDiscountPercentage(selectedSale) && (
+                        <th className="py-2.5 px-3 text-center">Disc %</th>
+                      )}
                       <th className="py-2.5 px-3 text-right">Final Price</th>
                       <th className="py-2.5 px-3 text-right">Total</th>
                     </tr>
@@ -780,9 +783,11 @@ export const SalesHistory: React.FC = () => {
                         <td className="py-2 px-3 text-slate-600">{it.publisherName || 'Unknown'}</td>
                         <td className="py-2 px-3 text-center font-bold">{it.quantity}</td>
                         <td className="py-2 px-3 text-right font-mono text-slate-500">PKR {it.unitPrice.toFixed(2)}</td>
-                        <td className="py-2 px-3 text-center font-bold text-amber-700">
-                          {it.discountRate > 0 ? `${it.discountRate}%` : '—'}
-                        </td>
+                        {shouldShowItemDiscountPercentage(selectedSale) && (
+                          <td className="py-2 px-3 text-center font-bold text-amber-700">
+                            {formatSaleItemDiscountPercent(it)}
+                          </td>
+                        )}
                         <td className="py-2 px-3 text-right font-mono text-slate-900">PKR {it.effectivePrice.toFixed(2)}</td>
                         <td className="py-2 px-3 text-right font-black font-mono">PKR {it.lineTotal.toFixed(2)}</td>
                       </tr>

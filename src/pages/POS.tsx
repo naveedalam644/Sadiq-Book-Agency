@@ -199,6 +199,8 @@ export const POS: React.FC = () => {
   const [selectedClass, setSelectedClass] = useState<string>('all');
   const [publishersList, setPublishersList] = useState<PublisherDocument[]>([]);
   const [seriesList, setSeriesList] = useState<SeriesDocument[]>([]);
+  const seriesListRef = useRef<SeriesDocument[]>([]);
+  seriesListRef.current = seriesList;
 
   // Notebook & Register filters: Classification, Sheet Count, Size
   const [selectedNbClassification, setSelectedNbClassification] = useState<'all' | 'notebook' | 'register'>('all');
@@ -446,6 +448,9 @@ export const POS: React.FC = () => {
       const hasPub = pubId && pubId !== 'all';
       const hasSer = serId && serId !== 'all';
       const hasClass = targetClass && targetClass !== 'all';
+      const resolvedSeriesName = hasSer
+        ? seriesListRef.current.find((s) => s.id === serId)?.name
+        : undefined;
 
       // 1. Browsing with empty search text (< 2 characters)
       if (!clean || clean.length < 2) {
@@ -456,7 +461,10 @@ export const POS: React.FC = () => {
               const res = await getProductsByHierarchy(
                 hasPub ? pubId : undefined,
                 hasSer ? serId : undefined,
-                hasClass ? targetClass : undefined
+                hasClass ? targetClass : undefined,
+                null,
+                undefined,
+                resolvedSeriesName
               );
               setSearchResults(res.products);
               setHasMore(res.hasMore);
@@ -505,7 +513,7 @@ export const POS: React.FC = () => {
             let matches = true;
             if (overrideCategory === 'book') {
               if (hasPub && !matchesPublisherHierarchy(exact, pubId)) matches = false;
-              if (hasSer && !matchesSeriesHierarchy(exact, serId)) matches = false;
+              if (hasSer && !matchesSeriesHierarchy(exact, serId, resolvedSeriesName)) matches = false;
               if (hasClass && !matchesClassHierarchy(exact, targetClass)) matches = false;
             } else if (overrideCategory === 'notebook_register') {
               if (nbClass !== 'all' && exact.classification !== nbClass) matches = false;
@@ -536,6 +544,7 @@ export const POS: React.FC = () => {
                 : undefined,
             publisherId: hasPub ? pubId : undefined,
             seriesId: hasSer ? serId : undefined,
+            seriesName: resolvedSeriesName,
             targetClass: hasClass ? targetClass : undefined,
           },
           null,
@@ -695,6 +704,9 @@ export const POS: React.FC = () => {
       const hasPub = pubId && pubId !== 'all';
       const hasSer = serId && serId !== 'all';
       const hasClass = targetCls && targetCls !== 'all';
+      const resolvedSeriesName = hasSer
+        ? seriesListRef.current.find((s) => s.id === serId)?.name
+        : undefined;
       const currentCat = filterCategoryRef.current;
       const nbClass = selectedNbClassificationRef.current;
       const nbSheets = selectedSheetCountRef.current;
@@ -713,6 +725,7 @@ export const POS: React.FC = () => {
                 : undefined,
             publisherId: hasPub ? pubId : undefined,
             seriesId: hasSer ? serId : undefined,
+            seriesName: resolvedSeriesName,
             targetClass: hasClass ? targetCls : undefined,
           },
           nextCursor,
@@ -732,7 +745,9 @@ export const POS: React.FC = () => {
           hasPub ? pubId : undefined,
           hasSer ? serId : undefined,
           hasClass ? targetCls : undefined,
-          nextCursor
+          nextCursor,
+          undefined,
+          resolvedSeriesName
         );
         setSearchResults((prev) => [...prev, ...res.products]);
         setHasMore(res.hasMore);
@@ -1901,7 +1916,7 @@ export const POS: React.FC = () => {
                     </div>
                   </div>
 
-                  <div className="flex items-center justify-between text-[11px] pt-0.5 mt-0.5 border-t border-slate-100 gap-1 flex-wrap sm:flex-nowrap">
+                  <div className="flex items-center justify-between text-[11px] pt-0.5 mt-0.5 border-t border-slate-100 gap-1 flex-wrap">
                     {/* Quantity controls */}
                     <div className="flex items-center gap-0.5 shrink-0">
                       <button
@@ -1920,7 +1935,10 @@ export const POS: React.FC = () => {
                         value={item.quantity}
                         onChange={(e) => updateQuantity(item.productId, Number(e.target.value))}
                         disabled={isReadOnly}
-                        className="w-9 text-center font-bold text-[11px] border border-slate-300 rounded py-0 focus:outline-none focus:ring-1 focus:ring-[#071F49] bg-white text-slate-900 h-5"
+                        style={{
+                          width: `calc(${Math.max(3, String(item.quantity ?? '').length + 1)}ch + 10px)`,
+                        }}
+                        className="min-w-11 px-1.5 text-center font-bold font-mono tabular-nums text-[11px] border border-slate-300 rounded py-0 focus:outline-none focus:ring-1 focus:ring-[#071F49] bg-white text-slate-900 h-5 [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none"
                       />
 
                       <button

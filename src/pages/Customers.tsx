@@ -59,6 +59,7 @@ export const Customers: React.FC = () => {
   const [discountModalCustomer, setDiscountModalCustomer] = useState<CustomerDocument | null>(null);
   const [editingDiscount, setEditingDiscount] = useState<CustomerDiscountDocument | null>(null);
   const [paymentModalCustomer, setPaymentModalCustomer] = useState<CustomerDocument | null>(null);
+  const [paymentModalSubAccountId, setPaymentModalSubAccountId] = useState<string | undefined>(undefined);
   const [billModalCustomer, setBillModalCustomer] = useState<CustomerDocument | null>(null);
   const [createdBillSale, setCreatedBillSale] = useState<SaleDocument | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
@@ -532,8 +533,9 @@ export const Customers: React.FC = () => {
         onClose={() => setViewingCustomer(null)}
         customer={viewingCustomer}
         onDelete={handleDeleteCustomer}
-        onOpenPaymentModal={(c) => {
+        onOpenPaymentModal={(c, subId) => {
           setPaymentModalCustomer(c);
+          setPaymentModalSubAccountId(subId);
         }}
         onOpenDiscountModal={(c, d) => {
           setDiscountModalCustomer(c);
@@ -562,8 +564,12 @@ export const Customers: React.FC = () => {
       {/* Khata Payment Modal */}
       <KhataPaymentModal
         isOpen={Boolean(paymentModalCustomer)}
-        onClose={() => setPaymentModalCustomer(null)}
+        onClose={() => {
+          setPaymentModalCustomer(null);
+          setPaymentModalSubAccountId(undefined);
+        }}
         customer={paymentModalCustomer}
+        initialSubAccountId={paymentModalSubAccountId}
         onSuccess={() => {
           success('Khata payment receipt recorded and balance updated atomically.');
           loadCustomers(null);

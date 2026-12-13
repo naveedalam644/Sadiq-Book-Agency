@@ -18,6 +18,7 @@ import type { SaleDocument } from '../types/database';
 import { getSaleById } from '../services/saleService';
 import { getSaleByInvoiceNo } from '../services/saleHistoryService';
 import { formatDate, amountToWords, formatInvoiceDisplay } from '../utils/formatters';
+import { shouldShowItemDiscountPercentage, formatSaleItemDiscountPercent } from '../utils/invoiceDiscountDisplay';
 import { WhatsAppIcon } from '../components/common/WhatsAppIcon';
 import { generateInvoiceQrDataUrl } from '../utils/qrCodeHelper';
 
@@ -144,6 +145,7 @@ export const PublicInvoiceView: React.FC = () => {
   const isCreditSale = sale.paymentMethod === 'credit' || (sale.balanceAddedToCredit || 0) > 0;
   const totalQuantity = sale.items.reduce((sum, item) => sum + (Number(item.quantity) || 0), 0);
   const formattedInvoiceNo = formatInvoiceDisplay(sale.invoiceNo);
+  const showItemDiscountCol = shouldShowItemDiscountPercentage(sale);
 
   return (
     <div className="min-h-screen bg-slate-100 py-4 sm:py-8 px-2 sm:px-4 print:bg-white print:p-0">
@@ -265,7 +267,9 @@ export const PublicInvoiceView: React.FC = () => {
                     <th className="py-2.5 px-2 text-center">Class</th>
                     <th className="py-2.5 px-2 text-center">Qty</th>
                     <th className="py-2.5 px-2 text-right">MRP</th>
-                    <th className="py-2.5 px-2 text-center">Disc%</th>
+                    {showItemDiscountCol && (
+                      <th className="py-2.5 px-2 text-center">Disc%</th>
+                    )}
                     <th className="py-2.5 px-2 text-right">Sale Rate</th>
                     <th className="py-2.5 px-3 text-right">Total</th>
                   </tr>
@@ -308,9 +312,11 @@ export const PublicInvoiceView: React.FC = () => {
                         <td className="py-2 px-2 text-right font-mono text-slate-500">
                           {mrp > 0 ? mrp.toFixed(2) : salePrice.toFixed(2)}
                         </td>
-                        <td className="py-2 px-2 text-center font-mono text-amber-700 font-bold">
-                          {item.discountRate > 0 ? `${item.discountRate}%` : '—'}
-                        </td>
+                        {showItemDiscountCol && (
+                          <td className="py-2 px-2 text-center font-mono text-amber-700 font-bold">
+                            {formatSaleItemDiscountPercent(item)}
+                          </td>
+                        )}
                         <td className="py-2 px-2 text-right font-mono font-bold text-slate-800">
                           {salePrice.toFixed(2)}
                         </td>

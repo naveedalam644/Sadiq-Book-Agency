@@ -1,6 +1,7 @@
 import {
   collection,
   doc,
+  getDoc,
   getDocs,
   query,
   where,
@@ -34,16 +35,18 @@ export interface RecordCustomerPaymentInput {
   notes?: string;
   paymentDate?: string;
   receiptNo?: string;
+  subAccountId?: string;
+  subAccountName?: string;
+  paymentSessionId?: string;
 }
 
 /**
  * ---------------------------------------------------------------------------------
  * FIRESTORE COST ACCOUNTING:
- * Operation: Record Customer Khata Payment
- * Transaction Reads: Exactly 1 document read (customers/{customerId})
- * Transaction Writes: Exactly 3 writes (customers update + customerLedger + payments)
+ * Operation: Record Customer / Sub-Shop Khata Payment
+ * Transaction Reads: 2 reads (payments idempotency doc + customers/{customerId})
+ * Transaction Writes: Exactly 3 writes (customers update + linked customerLedger + single cash payment)
  * Audit Logs: 1 write (asynchronous outside transaction)
- * Total Reads: 1 | Total Writes: 4
  * ---------------------------------------------------------------------------------
  */
 export const recordCustomerPaymentTransaction = async (
@@ -52,21 +55,31 @@ export const recordCustomerPaymentTransaction = async (
   userEmail = 'admin@sadiqbookagency.com'
 ): Promise<{
   newBalance: number;
+  subAccountNewBalance?: number;
   receiptNo: string;
   ledgerEntryId: string;
   paymentId: string;
+  wasDuplicateReplay?: boolean;
 }> => {
   if (!db) throw new Error('Firestore not initialized');
   if (!input.customerId) throw new Error('Customer ID is required');
 
-  const paymentAmount = Number(input.amount);
+  const paymentAmount = Math.round(Number(input.amount) * 100) / 100;
   if (isNaN(paymentAmount) || paymentAmount <= 0) {
     throw new Error('Payment amount must be a positive number');
   }
 
+  const cleanSubId = input.subAccountId?.trim() || undefined;
+  const cleanSessionId = input.paymentSessionId?.trim().replace(/[^a-zA-Z0-9_-]/g, '');
+
   const customerRef = doc(db, 'customers', input.customerId);
-  const ledgerRef = doc(collection(db, 'customerLedger'));
-  const paymentRef = doc(collection(db, 'payments'));
+  const paymentRef = cleanSessionId
+    ? doc(db, 'payments', cleanSessionId)
+    : doc(collection(db, 'payments'));
+  const ledgerRef = cleanSessionId
+    ? doc(db, 'customerLedger', `LEDGER_${cleanSessionId}`)
+    : doc(collection(db, 'customerLedger'));
+
   const now = new Date().toISOString();
   const paymentDate = input.paymentDate || now.split('T')[0];
 
@@ -74,55 +87,93 @@ export const recordCustomerPaymentTransaction = async (
     input.receiptNo?.trim() ||
     `RCP-${new Date().getFullYear()}-${Math.floor(1000 + Math.random() * 9000)}`;
 
+  // Pre-compute current sub-shop pending balance (if sub-shop payment) so linked ledger snapshot
+  // records exact post-payment sub-shop remaining balance without duplicating queries inside runTransaction
+  let subPriorDebt: number | undefined = undefined;
+  let preResolvedSubName = input.subAccountName?.trim() || undefined;
+  if (cleanSubId) {
+    try {
+      const custPreSnap = await getDoc(customerRef);
+      if (custPreSnap.exists()) {
+        const custPre = custPreSnap.data() as CustomerDocument;
+        const matchedSub = custPre.subAccounts?.find((s) => s.id === cleanSubId);
+        if (matchedSub) {
+          preResolvedSubName = matchedSub.name;
+        }
+        const { getCustomerAccountingDetails } = await import('./dueDateService');
+        const accounting = await getCustomerAccountingDetails(
+          input.customerId,
+          Number(custPre.currentBalance) || 0,
+          custPre.subAccounts || []
+        );
+        const subSummary = accounting.subAccountSummaries.get(cleanSubId);
+        if (subSummary) {
+          subPriorDebt = subSummary.remainingDebt;
+        }
+      }
+    } catch (preErr) {
+      console.warn('Pre-computation of sub-shop balance notice:', preErr);
+    }
+  }
+
   let finalBalance = 0;
+  let finalReceiptNo = receiptNo;
+  let subAccountNewBalance: number | undefined =
+    subPriorDebt !== undefined ? Math.round((subPriorDebt - paymentAmount) * 100) / 100 : undefined;
   let customerName = 'Customer';
+  let resolvedSubName = preResolvedSubName;
+  let wasDuplicateReplay = false;
 
   await runTransaction(db, async (transaction) => {
-    // 1. Transaction Read: Read customer document ONLY ONCE
-    const customerSnap = await transaction.get(customerRef);
+    // 1. Transaction Reads (strictly before writes): idempotency check + customer profile
+    const [existingPaySnap, customerSnap] = await Promise.all([
+      transaction.get(paymentRef),
+      transaction.get(customerRef),
+    ]);
+
     if (!customerSnap.exists()) {
       throw new Error(`Customer with ID ${input.customerId} not found.`);
     }
 
     const customerData = customerSnap.data() as CustomerDocument;
-    customerName = customerData.name;
+    customerName = customerData.shopName || customerData.name;
+
+    if (existingPaySnap.exists()) {
+      const existingPay = existingPaySnap.data() as PaymentDocument;
+      finalBalance = Number(customerData.currentBalance) || 0;
+      finalReceiptNo = existingPay.receiptNo;
+      wasDuplicateReplay = true;
+      return;
+    }
+
+    if (cleanSubId && Array.isArray(customerData.subAccounts)) {
+      const matchedSub = customerData.subAccounts.find((s) => s.id === cleanSubId);
+      if (matchedSub) {
+        resolvedSubName = matchedSub.name;
+      }
+    }
+
     const previousBalance = Number(customerData.currentBalance) || 0;
 
-    // Credit payment decreases customer's Udhaar debt
+    // Credit payment decreases Main Wholesaler's Udhaar debt ONCE
     finalBalance = Math.round((previousBalance - paymentAmount) * 100) / 100;
 
-    // 2. Transaction Write 1: Update customer running balance atomically
+    // 2. Transaction Write 1: Update Main Wholesaler running balance atomically
     transaction.update(customerRef, {
       currentBalance: finalBalance,
       updatedAt: now,
     });
 
-    // 3. Transaction Write 2: Create immutable double-entry ledger record
-    const ledgerEntry: CustomerLedgerDocument = {
-      id: ledgerRef.id,
-      customerId: input.customerId,
-      customerName: customerData.shopName || customerData.name,
-      entryType: 'credit', // Credit = Payment received, decreases debt
-      referenceReceiptNo: receiptNo,
-      description: input.notes?.trim()
-        ? `Payment Received: ${input.notes.trim()}`
-        : `Khata Payment Received (${input.paymentMode.replace('_', ' ').toUpperCase()})`,
-      amount: paymentAmount,
-      runningBalance: finalBalance,
-      recordedByUserId: userId,
-      recordedByEmail: userEmail,
-      date: paymentDate,
-      createdAt: now,
-    };
-    transaction.set(ledgerRef, ledgerEntry);
-
-    // 4. Transaction Write 3: Create immutable payment receipt
+    // 3. Transaction Write 2: Create single authoritative payment receipt
     const paymentDoc: PaymentDocument = {
       id: paymentRef.id,
-      receiptNo,
+      receiptNo: finalReceiptNo,
       targetType: 'customer_credit',
       referenceId: input.customerId,
-      partyName: customerData.shopName || customerData.name,
+      partyName: customerName,
+      ...(cleanSubId ? { subAccountId: cleanSubId } : {}),
+      ...(resolvedSubName ? { subAccountName: resolvedSubName } : {}),
+      ...(cleanSessionId ? { paymentSessionId: cleanSessionId } : {}),
       amount: paymentAmount,
       paymentMode: input.paymentMode,
       transactionReference: input.transactionReference?.trim() || '',
@@ -132,14 +183,56 @@ export const recordCustomerPaymentTransaction = async (
       createdAt: now,
     };
     transaction.set(paymentRef, paymentDoc);
+
+    // 4. Transaction Write 3: Create single linked ledger entry visible in both Main Wholesaler & Sub-Shop Khata
+    const modeLabel = input.paymentMode.replace('_', ' ').toUpperCase();
+    const notesSuffix = input.notes?.trim() ? ` — ${input.notes.trim()}` : '';
+    const description = resolvedSubName
+      ? `Payment Received through ${resolvedSubName} (${modeLabel})${notesSuffix}`
+      : input.notes?.trim()
+      ? `Payment Received: ${input.notes.trim()}`
+      : `Khata Payment Received (${modeLabel})`;
+
+    const ledgerEntry: CustomerLedgerDocument = {
+      id: ledgerRef.id,
+      customerId: input.customerId,
+      customerName,
+      entryType: 'credit', // Credit = Payment received, decreases debt
+      referenceReceiptNo: finalReceiptNo,
+      paymentId: paymentRef.id,
+      ...(cleanSubId ? { subAccountId: cleanSubId } : {}),
+      ...(resolvedSubName ? { subAccountName: resolvedSubName } : {}),
+      ...(subAccountNewBalance !== undefined ? { subAccountRunningBalance: subAccountNewBalance } : {}),
+      description,
+      amount: paymentAmount,
+      runningBalance: finalBalance,
+      recordedByUserId: userId,
+      recordedByEmail: userEmail,
+      date: paymentDate,
+      createdAt: now,
+    };
+    transaction.set(ledgerRef, ledgerEntry);
   });
+
+  if (wasDuplicateReplay) {
+    return {
+      newBalance: finalBalance,
+      subAccountNewBalance,
+      receiptNo: finalReceiptNo,
+      ledgerEntryId: ledgerRef.id,
+      paymentId: paymentRef.id,
+      wasDuplicateReplay: true,
+    };
+  }
 
   // Asynchronous Audit Log
   await logAuditEvent(
     'RECORD_CUSTOMER_PAYMENT',
     'customerLedger',
-    `Recorded payment of PKR ${paymentAmount} for ${customerName}. New balance: PKR ${finalBalance}`,
-    receiptNo,
+    resolvedSubName
+      ? `Recorded payment of PKR ${paymentAmount} via sub-shop "${resolvedSubName}" for ${customerName}. Ref: ${finalReceiptNo}. New balance: PKR ${finalBalance}`
+      : `Recorded payment of PKR ${paymentAmount} for ${customerName}. Ref: ${finalReceiptNo}. New balance: PKR ${finalBalance}`,
+    finalReceiptNo,
     userId,
     userEmail
   );
@@ -162,9 +255,11 @@ export const recordCustomerPaymentTransaction = async (
 
   return {
     newBalance: finalBalance,
-    receiptNo,
+    subAccountNewBalance,
+    receiptNo: finalReceiptNo,
     ledgerEntryId: ledgerRef.id,
     paymentId: paymentRef.id,
+    wasDuplicateReplay: false,
   };
 };
 

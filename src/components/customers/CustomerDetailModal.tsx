@@ -42,6 +42,7 @@ import {
 import {
   addCustomerSubAccount,
   deleteCustomerSubAccount,
+  getCustomerById,
 } from '../../services/customerService';
 import { useAuth } from '../../hooks/useAuth';
 import { useToast } from '../../hooks/useToast';
@@ -55,9 +56,8 @@ import {
   getCustomerDiscountsPaginated,
   deleteCustomerProductDiscount,
 } from '../../services/discountService';
-import { getCustomerLedgerPaginated } from '../../services/ledgerService';
 import {
-  getCustomerInvoicesWithFifoBalances,
+  getCustomerAccountingDetails,
   type CustomerInvoiceFifoItem,
 } from '../../services/dueDateService';
 import {
@@ -68,17 +68,23 @@ import { getProductsPaginated } from '../../services/productService';
 import type { ProductDocument } from '../../types/database';
 import { EditDueDateModal } from '../sales/EditDueDateModal';
 import { CustomerBillModal } from './CustomerBillModal';
-import { formatCurrency, formatDate, getInvoiceBusinessDate } from '../../utils/formatters';
+import { formatCurrency, formatDate, formatDateTime12, getInvoiceBusinessDate } from '../../utils/formatters';
 import {
   doesSaleBelongToSubAccount,
   isSaleAssignedToAnySubAccount,
+  type SubAccountAccountingSummary,
 } from '../../utils/subAccountHelpers';
+import {
+  computePreviewPaymentAmounts,
+  resolveInitialPaymentTreatment,
+  type InvoicePaymentTreatment,
+} from '../../utils/invoiceEditHelpers';
 
 export interface CustomerDetailModalProps {
   isOpen: boolean;
   onClose: () => void;
   customer: CustomerDocument | null;
-  onOpenPaymentModal: (customer: CustomerDocument) => void;
+  onOpenPaymentModal: (customer: CustomerDocument, subAccountId?: string) => void;
   onOpenDiscountModal: (customer: CustomerDocument, discount?: CustomerDiscountDocument) => void;
   onDelete?: (customer: CustomerDocument) => void;
 }
@@ -97,6 +103,9 @@ export const CustomerDetailModal: React.FC<CustomerDetailModalProps> = ({
   const [discounts, setDiscounts] = useState<CustomerDiscountDocument[]>([]);
   const [ledgerEntries, setLedgerEntries] = useState<CustomerLedgerDocument[]>([]);
   const [invoices, setInvoices] = useState<CustomerInvoiceFifoItem[]>([]);
+  const [liveCustomer, setLiveCustomer] = useState<CustomerDocument | null>(null);
+  const [subAccountSummaries, setSubAccountSummaries] = useState<Map<string, SubAccountAccountingSummary>>(new Map());
+  const [ledgerSubAccountFilter, setLedgerSubAccountFilter] = useState<string>('all');
   const [invoiceFilter, setInvoiceFilter] = useState<'all_outstanding' | 'due_soon' | 'overdue' | 'paid'>('all_outstanding');
   const [subAccountFilter, setSubAccountFilter] = useState<string>('all');
   const [editingDueDateSale, setEditingDueDateSale] = useState<SaleDocument | null>(null);
@@ -193,6 +202,10 @@ export const CustomerDetailModal: React.FC<CustomerDetailModalProps> = ({
   const [editSubAccountId, setEditSubAccountId] = useState<string>('');
   const [editNotes, setEditNotes] = useState<string>('');
   const [editDueDate, setEditDueDate] = useState<string>('');
+  const [editReason, setEditReason] = useState<string>('');
+  const [editPaymentTreatment, setEditPaymentTreatment] = useState<InvoicePaymentTreatment>('paid');
+  const [editPaidMode, setEditPaidMode] = useState<'cash' | 'bank_transfer'>('cash');
+  const [confirmPaymentChange, setConfirmPaymentChange] = useState<boolean>(false);
   const [editItems, setEditItems] = useState<UpdateSaleInvoiceItemInput[]>([]);
   const [allocatedPaymentsForEdit, setAllocatedPaymentsForEdit] = useState<number>(0);
   const [isSavingInvoiceEdit, setIsSavingInvoiceEdit] = useState<boolean>(false);
@@ -218,6 +231,10 @@ export const CustomerDetailModal: React.FC<CustomerDetailModalProps> = ({
     setEditSubAccountId(sale.subAccountId || '');
     setEditNotes(sale.notes || '');
     setEditDueDate(sale.dueDate || '');
+    setEditReason('');
+    setEditPaymentTreatment(resolveInitialPaymentTreatment(sale));
+    setEditPaidMode(sale.paymentMethod === 'bank_transfer' ? 'bank_transfer' : 'cash');
+    setConfirmPaymentChange(false);
     setIsAddingNewSubInline(false);
     setInlineSubName('');
     setInlineSubContact('');
@@ -273,7 +290,10 @@ export const CustomerDetailModal: React.FC<CustomerDetailModalProps> = ({
   };
 
   // Dynamic calculations for edited invoice items
-  const { editSubtotal, editTotalDiscount, editGrandTotal, isBelowPaidAmount } = useMemo(() => {
+  const initialEditTreatment = resolveInitialPaymentTreatment(editingInvoiceSale);
+  const isEditTreatmentChanged = Boolean(editingInvoiceSale && editPaymentTreatment !== initialEditTreatment);
+
+  const { editSubtotal, editTotalDiscount, editGrandTotal, isBelowPaidAmount, previewEditPaid, previewEditRemaining } = useMemo(() => {
     let sub = 0;
     let disc = 0;
     let grand = 0;
@@ -288,15 +308,23 @@ export const CustomerDetailModal: React.FC<CustomerDetailModalProps> = ({
     }
 
     const roundedGrand = Math.round(grand * 100) / 100;
-    const isBelow = roundedGrand < allocatedPaymentsForEdit;
+    const isBelow = !isEditTreatmentChanged && roundedGrand < allocatedPaymentsForEdit;
+    const { previewPaid, previewRemaining } = computePreviewPaymentAmounts(
+      editPaymentTreatment,
+      initialEditTreatment,
+      roundedGrand,
+      allocatedPaymentsForEdit
+    );
 
     return {
       editSubtotal: Math.round(sub * 100) / 100,
       editTotalDiscount: Math.round(disc * 100) / 100,
       editGrandTotal: roundedGrand,
       isBelowPaidAmount: isBelow,
+      previewEditPaid: previewPaid,
+      previewEditRemaining: previewRemaining,
     };
-  }, [editItems, allocatedPaymentsForEdit]);
+  }, [editItems, allocatedPaymentsForEdit, editPaymentTreatment, initialEditTreatment, isEditTreatmentChanged]);
 
   const handleItemFieldChange = (
     index: number,
@@ -406,6 +434,14 @@ export const CustomerDetailModal: React.FC<CustomerDetailModalProps> = ({
       );
       return;
     }
+    if (isEditTreatmentChanged && !confirmPaymentChange) {
+      setEditItemError('Please check the confirmation box before changing Paid / Add to Khata payment treatment.');
+      return;
+    }
+    if (isEditTreatmentChanged && !editReason.trim()) {
+      setEditItemError('Please enter a reason for changing the invoice payment treatment.');
+      return;
+    }
 
     setIsSavingInvoiceEdit(true);
     setEditItemError(null);
@@ -427,6 +463,9 @@ export const CustomerDetailModal: React.FC<CustomerDetailModalProps> = ({
         subAccountName: newSubAccountName,
         dueDate: editDueDate,
         notes: editNotes,
+        reason: editReason.trim() || undefined,
+        paymentTreatment: isEditTreatmentChanged ? editPaymentTreatment : 'keep',
+        paidPaymentMode: editPaymentTreatment === 'paid' ? editPaidMode : undefined,
         userId: currentUser?.uid || 'admin',
         userEmail: currentUser?.email || 'admin@sadiqbookagency.com',
       });
@@ -530,14 +569,20 @@ export const CustomerDetailModal: React.FC<CustomerDetailModalProps> = ({
     if (!customer) return;
     setLoadingData(true);
     try {
-      const [discRes, ledgerRes, invRes] = await Promise.all([
+      const freshCustomer = (await getCustomerById(customer.id).catch(() => null)) || customer;
+      setLiveCustomer(freshCustomer);
+      const [discRes, acctDetails] = await Promise.all([
         getCustomerDiscountsPaginated(customer.id, null, 50),
-        getCustomerLedgerPaginated(customer.id, null, 50),
-        getCustomerInvoicesWithFifoBalances(customer.id, customer.currentBalance),
+        getCustomerAccountingDetails(
+          customer.id,
+          Number(freshCustomer.currentBalance) || 0,
+          freshCustomer.subAccounts || []
+        ),
       ]);
       setDiscounts(discRes.discounts);
-      setLedgerEntries(ledgerRes.entries);
-      setInvoices(invRes);
+      setLedgerEntries(acctDetails.ledgerEntries);
+      setInvoices(acctDetails.invoices);
+      setSubAccountSummaries(acctDetails.subAccountSummaries);
     } catch (err) {
       console.error('Failed to load customer details:', err);
     } finally {
@@ -547,8 +592,10 @@ export const CustomerDetailModal: React.FC<CustomerDetailModalProps> = ({
 
   useEffect(() => {
     if (isOpen && customer) {
+      setLiveCustomer(customer);
       setActiveTab('overview');
       setSubAccountFilter('all');
+      setLedgerSubAccountFilter('all');
       setInvoiceFilter('all_outstanding');
       loadCustomerDetails();
     }
@@ -556,8 +603,9 @@ export const CustomerDetailModal: React.FC<CustomerDetailModalProps> = ({
 
   if (!customer) return null;
 
-  const currentBal = customer.currentBalance || 0;
-  const creditLimit = customer.creditLimit || 0;
+  const activeCustomer = liveCustomer || customer;
+  const currentBal = activeCustomer.currentBalance || 0;
+  const creditLimit = activeCustomer.creditLimit || 0;
   const creditUsagePct = creditLimit > 0 ? Math.round((Math.max(0, currentBal) / creditLimit) * 100) : 0;
   const isOverCreditLimit = creditLimit > 0 && currentBal > creditLimit;
 
@@ -1027,14 +1075,18 @@ export const CustomerDetailModal: React.FC<CustomerDetailModalProps> = ({
                 <span className="text-lg font-black text-rose-900 block mt-0.5">
                   {formatCurrency(
                     Math.round(
-                      (invoices
-                        .filter((i) => isSaleAssignedToAnySubAccount(i.sale, customer.subAccounts || []))
-                        .reduce((sum, i) => sum + (i.remainingBalance || 0), 0) +
-                        (customer.subAccounts || []).reduce(
-                          (sum, sub) => sum + (Number(sub.openingBalance) || 0),
-                          0
-                        )) *
-                        100
+                      (customer.subAccounts || []).reduce((sum, sub) => {
+                        const subSummary = subAccountSummaries.get(sub.id);
+                        if (subSummary) return sum + subSummary.remainingDebt;
+                        const subInvs = invoices.filter((i) =>
+                          doesSaleBelongToSubAccount(i.sale, sub, customer.subAccounts || [])
+                        );
+                        return (
+                          sum +
+                          subInvs.reduce((s, i) => s + (i.remainingBalance || 0), 0) +
+                          (Number(sub.openingBalance) || 0)
+                        );
+                      }, 0) * 100
                     ) / 100
                   )}
                 </span>
@@ -1070,9 +1122,15 @@ export const CustomerDetailModal: React.FC<CustomerDetailModalProps> = ({
                         const subInvs = invoices.filter((i) =>
                           doesSaleBelongToSubAccount(i.sale, sub, allSubs)
                         );
-                        const billedTotal = subInvs.reduce((sum, i) => sum + (i.sale.grandTotal || 0), 0);
+                        const summary = subAccountSummaries.get(sub.id);
+                        const billedTotal = summary
+                          ? summary.totalBilled
+                          : subInvs.reduce((sum, i) => sum + (i.sale.grandTotal || 0), 0);
                         const openingBal = Number(sub.openingBalance) || 0;
-                        const debtTotal = Math.round((subInvs.reduce((sum, i) => sum + (i.remainingBalance || 0), 0) + openingBal) * 100) / 100;
+                        const debtTotal = summary
+                          ? summary.remainingDebt
+                          : Math.round((subInvs.reduce((sum, i) => sum + (i.remainingBalance || 0), 0) + openingBal) * 100) / 100;
+                        const subPaidTotal = summary?.totalPaymentsReceived || 0;
                         return (
                           <tr key={sub.id} className="hover:bg-slate-50/50 transition">
                             <td className="px-3 py-2.5">
@@ -1081,6 +1139,14 @@ export const CustomerDetailModal: React.FC<CustomerDetailModalProps> = ({
                               {openingBal !== 0 && (
                                 <span className="mt-1 inline-block px-1.5 py-0.5 rounded bg-amber-50 border border-amber-200 text-amber-900 text-[9.5px] font-semibold">
                                   Opening Paper Khata: {formatCurrency(openingBal)}
+                                  {summary && summary.openingBalancePaid > 0
+                                    ? ` (Paid: ${formatCurrency(summary.openingBalancePaid)})`
+                                    : ''}
+                                </span>
+                              )}
+                              {subPaidTotal > 0 && (
+                                <span className="mt-1 ml-1 inline-block px-1.5 py-0.5 rounded bg-emerald-50 border border-emerald-200 text-emerald-800 text-[9.5px] font-semibold">
+                                  Payments: {formatCurrency(subPaidTotal)}
                                 </span>
                               )}
                             </td>
@@ -1103,6 +1169,14 @@ export const CustomerDetailModal: React.FC<CustomerDetailModalProps> = ({
                             <td className="px-3 py-2.5 text-center whitespace-nowrap space-x-1">
                               <button
                                 type="button"
+                                onClick={() => onOpenPaymentModal(activeCustomer, sub.id)}
+                                className="px-2 py-1 text-[10.5px] font-bold text-emerald-700 bg-emerald-50 hover:bg-emerald-100 rounded border border-emerald-200 transition cursor-pointer"
+                                title="Record Khata payment for this sub-shop"
+                              >
+                                Pay
+                              </button>
+                              <button
+                                type="button"
                                 onClick={() => {
                                   setSubAccountFilter(sub.id);
                                   if (subInvs.length > 0 && subInvs.every((i) => i.remainingBalance <= 0)) {
@@ -1116,6 +1190,17 @@ export const CustomerDetailModal: React.FC<CustomerDetailModalProps> = ({
                                 title="View invoices for this sub-shop"
                               >
                                 Invoices ({subInvs.length})
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setLedgerSubAccountFilter(sub.id);
+                                  setActiveTab('ledger');
+                                }}
+                                className="px-2 py-1 text-[10.5px] font-bold text-slate-700 bg-slate-100 hover:bg-slate-200 rounded border border-slate-200 transition cursor-pointer"
+                                title="View Khata ledger for this sub-shop"
+                              >
+                                Khata
                               </button>
                               <button
                                 type="button"
@@ -1434,9 +1519,33 @@ export const CustomerDetailModal: React.FC<CustomerDetailModalProps> = ({
         {activeTab === 'ledger' && (
           <div className="space-y-3">
             <div className="flex items-center justify-between flex-wrap gap-2">
-              <p className="text-xs text-slate-500">
-                Immutable chronological double-entry record of billing debits and payment receipts.
-              </p>
+              <div className="space-y-1">
+                <p className="text-xs text-slate-500">
+                  Immutable chronological double-entry record of billing debits and payment receipts.
+                </p>
+                {activeCustomer.type === 'wholesaler' && (activeCustomer.subAccounts?.length || 0) > 0 && (
+                  <div className="flex items-center gap-2 text-xs">
+                    <span className="font-bold text-blue-900 text-[11px]">Khata Account View:</span>
+                    <select
+                      value={ledgerSubAccountFilter}
+                      onChange={(e) => setLedgerSubAccountFilter(e.target.value)}
+                      className="bg-white border border-blue-200 rounded px-2 py-1 text-xs font-semibold text-slate-800 focus:outline-none focus:ring-1 focus:ring-blue-500"
+                    >
+                      <option value="all">Main Wholesaler Khata — All ({ledgerEntries.length})</option>
+                      {activeCustomer.subAccounts?.map((sub) => {
+                        const count = ledgerEntries.filter((l) =>
+                          doesSaleBelongToSubAccount(l, sub, activeCustomer.subAccounts || [])
+                        ).length;
+                        return (
+                          <option key={sub.id} value={sub.id}>
+                            Sub-Shop: {sub.name} ({count})
+                          </option>
+                        );
+                      })}
+                    </select>
+                  </div>
+                )}
+              </div>
               <div className="flex items-center gap-2">
                 <Button
                   variant="outline"
@@ -1447,11 +1556,16 @@ export const CustomerDetailModal: React.FC<CustomerDetailModalProps> = ({
                 >
                   WhatsApp Statement
                 </Button>
-                {customer.type !== 'parchon' && (
+                {activeCustomer.type !== 'parchon' && (
                   <Button
                     variant="gold"
                     size="sm"
-                    onClick={() => onOpenPaymentModal(customer)}
+                    onClick={() =>
+                      onOpenPaymentModal(
+                        activeCustomer,
+                        ledgerSubAccountFilter !== 'all' ? ledgerSubAccountFilter : undefined
+                      )
+                    }
                     leftIcon={<Receipt className="w-3 h-3 text-[#071F49]" />}
                   >
                     Record Payment Receipt
@@ -1460,64 +1574,120 @@ export const CustomerDetailModal: React.FC<CustomerDetailModalProps> = ({
               </div>
             </div>
 
-            <div className="border border-slate-200 rounded-xl overflow-hidden bg-white shadow-xs">
-              <div className="overflow-x-auto">
-                <table className="w-full text-xs text-left">
-                  <thead className="bg-slate-100/70 uppercase font-semibold text-slate-600 border-b border-slate-200">
-                    <tr>
-                      <th className="px-3 py-2.5">Date</th>
-                      <th className="px-3 py-2.5">Voucher / Invoice #</th>
-                      <th className="px-3 py-2.5 min-w-[180px]">Description</th>
-                      <th className="px-3 py-2.5 text-right text-rose-700">Debit (Invoice)</th>
-                      <th className="px-3 py-2.5 text-right text-emerald-700">Credit (Payment)</th>
-                      <th className="px-3 py-2.5 text-right">Balance</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-slate-100">
-                    {loadingData ? (
-                      <tr>
-                        <td colSpan={6} className="text-center py-8 text-slate-400">
-                          Loading ledger history...
-                        </td>
-                      </tr>
-                    ) : ledgerEntries.length === 0 ? (
-                      <tr>
-                        <td colSpan={6} className="text-center py-8 text-slate-400">
-                          No ledger transactions recorded yet.
-                        </td>
-                      </tr>
-                    ) : (
-                      ledgerEntries.map((l) => (
-                        <tr key={l.id} className="hover:bg-slate-50/50 transition">
-                          <td className="px-3 py-2.5 text-slate-500 whitespace-nowrap">{l.date}</td>
-                          <td className="px-3 py-2.5 font-mono font-bold text-slate-700 whitespace-nowrap">
-                            {l.referenceInvoiceNo || l.referenceReceiptNo || '—'}
-                          </td>
-                          <td className="px-3 py-2.5 text-slate-800">
-                            <div>{l.description}</div>
-                            {l.subAccountName && (
-                              <div className="inline-flex items-center gap-1 mt-0.5 px-1.5 py-0.5 bg-blue-50 text-blue-800 border border-blue-200 rounded text-[9.5px] font-sans font-semibold">
-                                <Building2 className="w-2.5 h-2.5" />
-                                {l.subAccountName}
-                              </div>
-                            )}
-                          </td>
-                          <td className="px-3 py-2.5 text-right font-mono font-bold text-rose-700">
-                            {l.entryType === 'debit' ? formatCurrency(l.amount) : '—'}
-                          </td>
-                          <td className="px-3 py-2.5 text-right font-mono font-bold text-emerald-700">
-                            {l.entryType === 'credit' ? formatCurrency(l.amount) : '—'}
-                          </td>
-                          <td className="px-3 py-2.5 text-right font-mono font-black text-slate-900">
-                            {formatCurrency(l.runningBalance)}
-                          </td>
-                        </tr>
-                      ))
-                    )}
-                  </tbody>
-                </table>
-              </div>
-            </div>
+            {(() => {
+              const allSubs = activeCustomer.subAccounts || [];
+              const activeSub =
+                ledgerSubAccountFilter !== 'all'
+                  ? allSubs.find((s) => s.id === ledgerSubAccountFilter)
+                  : undefined;
+              const visibleLedgerEntries =
+                activeSub
+                  ? ledgerEntries.filter((l) => doesSaleBelongToSubAccount(l, activeSub, allSubs))
+                  : ledgerEntries;
+              const activeSubSummary = activeSub ? subAccountSummaries.get(activeSub.id) : undefined;
+
+              return (
+                <>
+                  {activeSub && activeSubSummary && (
+                    <div className="p-3 bg-blue-50/70 border border-blue-200 rounded-xl flex flex-wrap items-center justify-between gap-2 text-xs">
+                      <div>
+                        <span className="font-bold text-blue-950 block">{activeSub.name}</span>
+                        <span className="text-[11px] text-blue-800">
+                          Main Wholesaler: {activeCustomer.shopName || activeCustomer.name}
+                        </span>
+                      </div>
+                      <div className="flex items-center gap-4 font-mono">
+                        <div>
+                          <span className="text-[10px] text-blue-700 block uppercase font-bold">Payments Credited</span>
+                          <span className="font-bold text-emerald-700">{formatCurrency(activeSubSummary.totalPaymentsReceived)}</span>
+                        </div>
+                        <div>
+                          <span className="text-[10px] text-blue-700 block uppercase font-bold">Remaining Sub-Shop Balance</span>
+                          <span className="font-black text-rose-700">{formatCurrency(activeSubSummary.remainingDebt)}</span>
+                        </div>
+                      </div>
+                    </div>
+                  )}
+
+                  <div className="border border-slate-200 rounded-xl overflow-hidden bg-white shadow-xs">
+                    <div className="overflow-x-auto">
+                      <table className="w-full text-xs text-left">
+                        <thead className="bg-slate-100/70 uppercase font-semibold text-slate-600 border-b border-slate-200">
+                          <tr>
+                            <th className="px-3 py-2.5">Date & Time</th>
+                            <th className="px-3 py-2.5">Voucher / Ref #</th>
+                            <th className="px-3 py-2.5 min-w-[180px]">Description</th>
+                            <th className="px-3 py-2.5 text-right text-rose-700">Debit (Invoice)</th>
+                            <th className="px-3 py-2.5 text-right text-emerald-700">Credit (Payment)</th>
+                            <th className="px-3 py-2.5 text-right">Balance</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-slate-100">
+                          {loadingData ? (
+                            <tr>
+                              <td colSpan={6} className="text-center py-8 text-slate-400">
+                                Loading ledger history...
+                              </td>
+                            </tr>
+                          ) : visibleLedgerEntries.length === 0 ? (
+                            <tr>
+                              <td colSpan={6} className="text-center py-8 text-slate-400">
+                                No ledger transactions recorded yet.
+                              </td>
+                            </tr>
+                          ) : (
+                            visibleLedgerEntries.map((l) => (
+                              <tr key={l.id} className="hover:bg-slate-50/50 transition">
+                                <td className="px-3 py-2.5 text-slate-500 whitespace-nowrap">
+                                  <div>{l.date}</div>
+                                  {l.createdAt && (
+                                    <div className="text-[10px] text-slate-400">
+                                      {formatDateTime12(l.createdAt)}
+                                    </div>
+                                  )}
+                                </td>
+                                <td className="px-3 py-2.5 font-mono font-bold text-slate-700 whitespace-nowrap">
+                                  <div>{l.referenceInvoiceNo || l.referenceReceiptNo || '—'}</div>
+                                  {l.paymentId && (
+                                    <div className="text-[9.5px] font-normal text-slate-400">
+                                      PayID: {l.paymentId}
+                                    </div>
+                                  )}
+                                </td>
+                                <td className="px-3 py-2.5 text-slate-800">
+                                  <div>{l.description}</div>
+                                  {l.subAccountName && (
+                                    <div className="inline-flex items-center gap-1 mt-0.5 px-1.5 py-0.5 bg-blue-50 text-blue-800 border border-blue-200 rounded text-[9.5px] font-sans font-semibold">
+                                      <Building2 className="w-2.5 h-2.5" />
+                                      <span>{l.subAccountName}</span>
+                                      <span className="text-blue-600/80">• {activeCustomer.shopName || activeCustomer.name}</span>
+                                    </div>
+                                  )}
+                                </td>
+                                <td className="px-3 py-2.5 text-right font-mono font-bold text-rose-700">
+                                  {l.entryType === 'debit' ? formatCurrency(l.amount) : '—'}
+                                </td>
+                                <td className="px-3 py-2.5 text-right font-mono font-bold text-emerald-700">
+                                  {l.entryType === 'credit' ? formatCurrency(l.amount) : '—'}
+                                </td>
+                                <td className="px-3 py-2.5 text-right font-mono font-black text-slate-900">
+                                  <div>{formatCurrency(l.runningBalance)}</div>
+                                  {l.subAccountRunningBalance !== undefined && (
+                                    <div className="text-[10px] font-semibold text-blue-800">
+                                      Sub: {formatCurrency(l.subAccountRunningBalance)}
+                                    </div>
+                                  )}
+                                </td>
+                              </tr>
+                            ))
+                          )}
+                        </tbody>
+                      </table>
+                    </div>
+                  </div>
+                </>
+              );
+            })()}
           </div>
         )}
       </div>
@@ -1681,7 +1851,7 @@ export const CustomerDetailModal: React.FC<CustomerDetailModalProps> = ({
                   </span>
                 ) : (
                   <span>
-                    New Outstanding Balance: <strong className="text-slate-900 font-mono font-bold">{formatCurrency(Math.max(0, editGrandTotal - allocatedPaymentsForEdit))}</strong>
+                    New Outstanding Balance: <strong className="text-slate-900 font-mono font-bold">{formatCurrency(previewEditRemaining)}</strong>
                   </span>
                 )}
               </div>
@@ -1701,7 +1871,12 @@ export const CustomerDetailModal: React.FC<CustomerDetailModalProps> = ({
                   type="button"
                   onClick={handleSaveInvoiceEdit}
                   isLoading={isSavingInvoiceEdit}
-                  disabled={isSavingInvoiceEdit || isBelowPaidAmount || editItems.length === 0}
+                  disabled={
+                    isSavingInvoiceEdit ||
+                    isBelowPaidAmount ||
+                    (isEditTreatmentChanged && !confirmPaymentChange) ||
+                    editItems.length === 0
+                  }
                 >
                   Save Changes
                 </Button>
@@ -1739,9 +1914,11 @@ export const CustomerDetailModal: React.FC<CustomerDetailModalProps> = ({
                 )}
               </div>
               <div>
-                <span className="text-slate-400 block text-[10px] uppercase font-bold">Paid Amount (Actual)</span>
+                <span className="text-slate-400 block text-[10px] uppercase font-bold">
+                  {isEditTreatmentChanged ? 'Updated Paid Amount' : 'Paid Amount (Actual)'}
+                </span>
                 <span className="font-mono font-bold text-emerald-700">
-                  {formatCurrency(allocatedPaymentsForEdit)}
+                  {formatCurrency(previewEditPaid)}
                 </span>
               </div>
             </div>
@@ -2017,6 +2194,84 @@ export const CustomerDetailModal: React.FC<CustomerDetailModalProps> = ({
                       Add & Assign
                     </Button>
                   </div>
+                </div>
+              )}
+            </div>
+
+            {/* Payment Treatment (Add to Khata / Paid) */}
+            <div className="p-3 bg-slate-50 border border-slate-200 rounded-xl space-y-2.5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="text-xs font-bold text-slate-700">
+                  Payment Treatment (Add to Khata / Paid)
+                </span>
+                <div className="inline-flex rounded-lg bg-slate-200/80 p-0.5 text-xs font-bold">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setEditPaymentTreatment('add_to_khata');
+                      setConfirmPaymentChange(false);
+                    }}
+                    className={`px-3 py-1 rounded-md transition cursor-pointer ${
+                      editPaymentTreatment === 'add_to_khata'
+                        ? 'bg-[#071F49] text-white shadow-xs'
+                        : 'text-slate-600 hover:text-slate-900'
+                    }`}
+                  >
+                    Add to Khata
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setEditPaymentTreatment('paid');
+                      setConfirmPaymentChange(false);
+                    }}
+                    className={`px-3 py-1 rounded-md transition cursor-pointer ${
+                      editPaymentTreatment === 'paid'
+                        ? 'bg-emerald-600 text-white shadow-xs'
+                        : 'text-slate-600 hover:text-slate-900'
+                    }`}
+                  >
+                    Paid
+                  </button>
+                </div>
+              </div>
+
+              {editPaymentTreatment === 'paid' && isEditTreatmentChanged && (
+                <div className="flex items-center gap-2 text-xs">
+                  <span className="text-slate-600 font-semibold">Settlement Mode:</span>
+                  <select
+                    value={editPaidMode}
+                    onChange={(e) => setEditPaidMode(e.target.value as 'cash' | 'bank_transfer')}
+                    className="bg-white border border-slate-300 rounded px-2 py-1 text-xs font-semibold text-slate-800"
+                  >
+                    <option value="cash">Cash at Counter</option>
+                    <option value="bank_transfer">Bank Transfer</option>
+                  </select>
+                </div>
+              )}
+
+              {isEditTreatmentChanged && (
+                <div className="p-2.5 bg-amber-50 border border-amber-300 rounded-lg text-[11px] text-amber-950 space-y-2">
+                  <p className="font-semibold">
+                    {editPaymentTreatment === 'add_to_khata'
+                      ? `Reversing direct cash receipt and posting PKR ${editGrandTotal.toFixed(2)} to Customer/Sub-Shop Khata debt.`
+                      : `Clearing Khata debit of PKR ${(Number(editingInvoiceSale?.balanceAddedToCredit) || 0).toFixed(2)} and recording PKR ${editGrandTotal.toFixed(2)} as Paid (${editPaidMode.replace('_', ' ')}).`}
+                  </p>
+                  <Input
+                    label="Reason for Changing Payment Status *"
+                    placeholder="e.g. Marked Paid by mistake; actually Added to Khata"
+                    value={editReason}
+                    onChange={(e) => setEditReason(e.target.value)}
+                  />
+                  <label className="flex items-center gap-2 cursor-pointer font-bold">
+                    <input
+                      type="checkbox"
+                      checked={confirmPaymentChange}
+                      onChange={(e) => setConfirmPaymentChange(e.target.checked)}
+                      className="rounded border-amber-500 text-[#071F49]"
+                    />
+                    <span>Confirm updating payment treatment and financial ledgers</span>
+                  </label>
                 </div>
               )}
             </div>

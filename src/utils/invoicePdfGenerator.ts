@@ -1,5 +1,6 @@
 import type { SaleDocument } from '../types/database';
 import { formatDate, formatCurrency, formatInvoiceDisplay, getInvoiceBusinessDate } from './formatters.ts';
+import { shouldShowItemDiscountPercentage, formatSaleItemDiscountPercent } from './invoiceDiscountDisplay.ts';
 import { STORE_CONTACT_DETAILS } from './whatsappTemplates.ts';
 
 /**
@@ -19,6 +20,7 @@ export function generateInvoicePdfRaw(sale: SaleDocument): string {
   const dateStr = formatDate(getInvoiceBusinessDate(sale));
   const customerName = sale.customerName || 'Valued Customer';
   const isCredit = sale.paymentMethod === 'credit' || (sale.balanceAddedToCredit || 0) > 0;
+  const showItemDiscountCol = shouldShowItemDiscountPercentage(sale);
 
   const pages: string[][] = [];
   let currentLines: string[] = [];
@@ -79,13 +81,25 @@ export function generateInvoicePdfRaw(sale: SaleDocument): string {
       currentLines.push('0.93 0.95 0.98 rg'); // Light slate fill
       currentLines.push(`40 ${y - 4} 515 20 re f`);
       currentLines.push('0.027 0.122 0.286 rg'); // Navy text
-      currentLines.push(
-        `BT /F1 8 Tf 45 ${y + 2} Td (SNo) Tj 68 ${y + 2} Td (Book Title / Description) Tj 225 ${
-          y + 2
-        } Td (Publisher / Series / Class) Tj 350 ${y + 2} Td (Qty) Tj 382 ${
-          y + 2
-        } Td (MRP) Tj 435 ${y + 2} Td (D.Price) Tj 495 ${y + 2} Td (Total) Tj ET`
-      );
+      if (showItemDiscountCol) {
+        currentLines.push(
+          `BT /F1 8 Tf 45 ${y + 2} Td (SNo) Tj 66 ${y + 2} Td (Book Title / Description) Tj 208 ${
+            y + 2
+          } Td (Pub / Series / Class) Tj 312 ${y + 2} Td (Qty) Tj 342 ${
+            y + 2
+          } Td (MRP) Tj 394 ${y + 2} Td (Disc%) Tj 436 ${y + 2} Td (D.Price) Tj 495 ${
+            y + 2
+          } Td (Total) Tj ET`
+        );
+      } else {
+        currentLines.push(
+          `BT /F1 8 Tf 45 ${y + 2} Td (SNo) Tj 68 ${y + 2} Td (Book Title / Description) Tj 225 ${
+            y + 2
+          } Td (Publisher / Series / Class) Tj 350 ${y + 2} Td (Qty) Tj 382 ${
+            y + 2
+          } Td (MRP) Tj 435 ${y + 2} Td (D.Price) Tj 495 ${y + 2} Td (Total) Tj ET`
+        );
+      }
 
       y -= 16;
       return y;
@@ -110,13 +124,25 @@ export function generateInvoicePdfRaw(sale: SaleDocument): string {
       currentLines.push('0.93 0.95 0.98 rg');
       currentLines.push(`40 ${y - 4} 515 20 re f`);
       currentLines.push('0.027 0.122 0.286 rg');
-      currentLines.push(
-        `BT /F1 8 Tf 45 ${y + 2} Td (SNo) Tj 68 ${y + 2} Td (Book Title / Description) Tj 225 ${
-          y + 2
-        } Td (Publisher / Series / Class) Tj 350 ${y + 2} Td (Qty) Tj 382 ${
-          y + 2
-        } Td (MRP) Tj 435 ${y + 2} Td (D.Price) Tj 495 ${y + 2} Td (Total) Tj ET`
-      );
+      if (showItemDiscountCol) {
+        currentLines.push(
+          `BT /F1 8 Tf 45 ${y + 2} Td (SNo) Tj 66 ${y + 2} Td (Book Title / Description) Tj 208 ${
+            y + 2
+          } Td (Pub / Series / Class) Tj 312 ${y + 2} Td (Qty) Tj 342 ${
+            y + 2
+          } Td (MRP) Tj 394 ${y + 2} Td (Disc%) Tj 436 ${y + 2} Td (D.Price) Tj 495 ${
+            y + 2
+          } Td (Total) Tj ET`
+        );
+      } else {
+        currentLines.push(
+          `BT /F1 8 Tf 45 ${y + 2} Td (SNo) Tj 68 ${y + 2} Td (Book Title / Description) Tj 225 ${
+            y + 2
+          } Td (Publisher / Series / Class) Tj 350 ${y + 2} Td (Qty) Tj 382 ${
+            y + 2
+          } Td (MRP) Tj 435 ${y + 2} Td (D.Price) Tj 495 ${y + 2} Td (Total) Tj ET`
+        );
+      }
 
       y -= 16;
       return y;
@@ -133,8 +159,12 @@ export function generateInvoicePdfRaw(sale: SaleDocument): string {
     }
 
     const sr = String(idx + 1);
+    const titleMax = showItemDiscountCol ? 24 : 27;
+    const hierMax = showItemDiscountCol ? 18 : 22;
     const title =
-      item.productName.length > 27 ? item.productName.substring(0, 25) + '..' : item.productName;
+      item.productName.length > titleMax
+        ? item.productName.substring(0, titleMax - 2) + '..'
+        : item.productName;
     const hierarchyInfo = [
       item.publisherName && item.publisherName !== 'Unknown' ? item.publisherName : '',
       item.seriesName,
@@ -143,9 +173,12 @@ export function generateInvoicePdfRaw(sale: SaleDocument): string {
       .filter(Boolean)
       .join('/') || item.publisherName || '-';
     const hierarchy =
-      hierarchyInfo.length > 22 ? hierarchyInfo.substring(0, 20) + '..' : hierarchyInfo;
+      hierarchyInfo.length > hierMax
+        ? hierarchyInfo.substring(0, hierMax - 2) + '..'
+        : hierarchyInfo;
     const qty = String(item.quantity);
     const mrp = formatCurrency(item.unitPrice || 0);
+    const discPctStr = formatSaleItemDiscountPercent(item);
     const dPrice = formatCurrency(
       typeof item.effectivePrice === 'number'
         ? item.effectivePrice
@@ -160,15 +193,29 @@ export function generateInvoicePdfRaw(sale: SaleDocument): string {
     currentLines.push(`40 ${y - 2} m 555 ${y - 2} l S`);
 
     currentLines.push('0.1 0.1 0.1 rg');
-    currentLines.push(
-      `BT /F2 8 Tf 45 ${y + 2} Td (${escapePdfText(sr)}) Tj 68 ${y + 2} Td (${escapePdfText(
-        title
-      )}) Tj 225 ${y + 2} Td (${escapePdfText(hierarchy)}) Tj 350 ${y + 2} Td (${escapePdfText(
-        qty
-      )}) Tj 382 ${y + 2} Td (${escapePdfText(mrp)}) Tj 435 ${y + 2} Td (${escapePdfText(
-        dPrice
-      )}) Tj 495 ${y + 2} Td (${escapePdfText(lineTotal)}) Tj ET`
-    );
+    if (showItemDiscountCol) {
+      currentLines.push(
+        `BT /F2 8 Tf 45 ${y + 2} Td (${escapePdfText(sr)}) Tj 66 ${y + 2} Td (${escapePdfText(
+          title
+        )}) Tj 208 ${y + 2} Td (${escapePdfText(hierarchy)}) Tj 312 ${y + 2} Td (${escapePdfText(
+          qty
+        )}) Tj 342 ${y + 2} Td (${escapePdfText(mrp)}) Tj 394 ${y + 2} Td (${escapePdfText(
+          discPctStr
+        )}) Tj 436 ${y + 2} Td (${escapePdfText(dPrice)}) Tj 495 ${y + 2} Td (${escapePdfText(
+          lineTotal
+        )}) Tj ET`
+      );
+    } else {
+      currentLines.push(
+        `BT /F2 8 Tf 45 ${y + 2} Td (${escapePdfText(sr)}) Tj 68 ${y + 2} Td (${escapePdfText(
+          title
+        )}) Tj 225 ${y + 2} Td (${escapePdfText(hierarchy)}) Tj 350 ${y + 2} Td (${escapePdfText(
+          qty
+        )}) Tj 382 ${y + 2} Td (${escapePdfText(mrp)}) Tj 435 ${y + 2} Td (${escapePdfText(
+          dPrice
+        )}) Tj 495 ${y + 2} Td (${escapePdfText(lineTotal)}) Tj ET`
+      );
+    }
     y -= 15;
   });
 

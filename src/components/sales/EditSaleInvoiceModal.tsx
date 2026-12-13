@@ -30,8 +30,11 @@ import { formatCurrency, formatDateTime12, formatInvoiceDisplay } from '../../ut
 import {
   buildEditableItemFromProduct,
   computeEditedInvoiceTotals,
+  computePreviewPaymentAmounts,
   mapSaleItemToEditable,
+  resolveInitialPaymentTreatment,
   updateEditableInvoiceItem,
+  type InvoicePaymentTreatment,
 } from '../../utils/invoiceEditHelpers';
 import { useAuth } from '../../hooks/useAuth';
 
@@ -57,6 +60,9 @@ export const EditSaleInvoiceModal: React.FC<EditSaleInvoiceModalProps> = ({
   const [editDueDate, setEditDueDate] = useState<string>('');
   const [editNotes, setEditNotes] = useState<string>('');
   const [editReason, setEditReason] = useState<string>('');
+  const [editPaymentTreatment, setEditPaymentTreatment] = useState<InvoicePaymentTreatment>('paid');
+  const [editPaidMode, setEditPaidMode] = useState<'cash' | 'bank_transfer'>('cash');
+  const [confirmPaymentChange, setConfirmPaymentChange] = useState<boolean>(false);
   const [editSessionId, setEditSessionId] = useState<string>('');
 
   const [isAddingItem, setIsAddingItem] = useState(false);
@@ -76,6 +82,9 @@ export const EditSaleInvoiceModal: React.FC<EditSaleInvoiceModalProps> = ({
     setEditDueDate(sale.dueDate || '');
     setEditNotes(sale.notes || '');
     setEditReason('');
+    setEditPaymentTreatment(resolveInitialPaymentTreatment(sale));
+    setEditPaidMode(sale.paymentMethod === 'bank_transfer' ? 'bank_transfer' : 'cash');
+    setConfirmPaymentChange(false);
     setEditSessionId(`EDIT-${sale.invoiceNo}-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`);
     setIsAddingItem(false);
     setReplacingRowIndex(null);
@@ -99,12 +108,27 @@ export const EditSaleInvoiceModal: React.FC<EditSaleInvoiceModalProps> = ({
 
   const paidOnInvoice = Number(sale?.paymentApplied) || 0;
   const hasCustomerAccount = Boolean(sale?.customerId);
+  const initialPaymentTreatment = resolveInitialPaymentTreatment(sale);
+  const isPaymentTreatmentChanged = editPaymentTreatment !== initialPaymentTreatment;
 
   const { subtotal: editSubtotal, totalDiscount: editTotalDiscount, grandTotal: editGrandTotal } =
     useMemo(() => computeEditedInvoiceTotals(editItems), [editItems]);
 
-  const isBelowPaidAmount = editGrandTotal < paidOnInvoice;
-  const isWalkInUnpaidIncrease = !hasCustomerAccount && editGrandTotal > paidOnInvoice;
+  const { previewPaid, previewRemaining } = useMemo(
+    () =>
+      computePreviewPaymentAmounts(
+        editPaymentTreatment,
+        initialPaymentTreatment,
+        editGrandTotal,
+        paidOnInvoice
+      ),
+    [editPaymentTreatment, initialPaymentTreatment, editGrandTotal, paidOnInvoice]
+  );
+
+  const isBelowPaidAmount = !isPaymentTreatmentChanged && editGrandTotal < paidOnInvoice;
+  const isWalkInUnpaidIncrease =
+    (!hasCustomerAccount && editPaymentTreatment === 'add_to_khata') ||
+    (!hasCustomerAccount && !isPaymentTreatmentChanged && editGrandTotal > paidOnInvoice);
   const hasReturnBlock = Boolean(
     sale &&
       (sale.returnStatus === 'full' ||
@@ -201,6 +225,14 @@ export const EditSaleInvoiceModal: React.FC<EditSaleInvoiceModalProps> = ({
       );
       return;
     }
+    if (isPaymentTreatmentChanged && !confirmPaymentChange) {
+      setErrorMsg('Please check the confirmation box before changing payment status (Paid / Add to Khata).');
+      return;
+    }
+    if (isPaymentTreatmentChanged && !editReason.trim()) {
+      setErrorMsg('Please enter a reason in the Correction Reason field before saving payment treatment changes.');
+      return;
+    }
 
     setIsSaving(true);
     setErrorMsg(null);
@@ -223,6 +255,8 @@ export const EditSaleInvoiceModal: React.FC<EditSaleInvoiceModalProps> = ({
         dueDate: hasCustomerAccount ? editDueDate : undefined,
         notes: editNotes,
         reason: editReason.trim() || undefined,
+        paymentTreatment: isPaymentTreatmentChanged ? editPaymentTreatment : 'keep',
+        paidPaymentMode: editPaymentTreatment === 'paid' ? editPaidMode : undefined,
         editSessionId,
         userId: currentUser?.uid || 'admin',
         userEmail: currentUser?.email || 'admin@sadiqbookagency.com',
@@ -263,7 +297,7 @@ export const EditSaleInvoiceModal: React.FC<EditSaleInvoiceModalProps> = ({
               <span>
                 New Remaining Balance:{' '}
                 <strong className="text-slate-900 font-mono font-bold">
-                  {formatCurrency(Math.max(0, editGrandTotal - paidOnInvoice))}
+                  {formatCurrency(previewRemaining)}
                 </strong>
               </span>
             )}
@@ -283,6 +317,7 @@ export const EditSaleInvoiceModal: React.FC<EditSaleInvoiceModalProps> = ({
                 hasReturnBlock ||
                 isBelowPaidAmount ||
                 isWalkInUnpaidIncrease ||
+                (isPaymentTreatmentChanged && !confirmPaymentChange) ||
                 editItems.length === 0
               }
             >
@@ -334,8 +369,10 @@ export const EditSaleInvoiceModal: React.FC<EditSaleInvoiceModalProps> = ({
             )}
           </div>
           <div>
-            <span className="text-slate-400 block text-[10px] uppercase font-bold">Paid Amount (Preserved)</span>
-            <span className="font-mono font-bold text-emerald-700">{formatCurrency(paidOnInvoice)}</span>
+            <span className="text-slate-400 block text-[10px] uppercase font-bold">
+              {isPaymentTreatmentChanged ? 'Updated Paid Amount' : 'Paid Amount (Preserved)'}
+            </span>
+            <span className="font-mono font-bold text-emerald-700">{formatCurrency(previewPaid)}</span>
           </div>
         </div>
 
@@ -562,6 +599,79 @@ export const EditSaleInvoiceModal: React.FC<EditSaleInvoiceModalProps> = ({
             </select>
           </div>
         )}
+
+        {/* Payment Treatment (Add to Khata / Paid) */}
+        <div className="p-3 bg-slate-50 border border-slate-200 rounded-xl space-y-2.5">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <span className="text-xs font-bold text-slate-700">
+              Payment Treatment (Add to Khata / Paid)
+            </span>
+            <div className="inline-flex rounded-lg bg-slate-200/80 p-0.5 text-xs font-bold">
+              <button
+                type="button"
+                disabled={!hasCustomerAccount}
+                onClick={() => {
+                  setEditPaymentTreatment('add_to_khata');
+                  setConfirmPaymentChange(false);
+                }}
+                className={`px-3 py-1 rounded-md transition cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed ${
+                  editPaymentTreatment === 'add_to_khata'
+                    ? 'bg-[#071F49] text-white shadow-xs'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                Add to Khata
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setEditPaymentTreatment('paid');
+                  setConfirmPaymentChange(false);
+                }}
+                className={`px-3 py-1 rounded-md transition cursor-pointer ${
+                  editPaymentTreatment === 'paid'
+                    ? 'bg-emerald-600 text-white shadow-xs'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                Paid
+              </button>
+            </div>
+          </div>
+
+          {editPaymentTreatment === 'paid' && isPaymentTreatmentChanged && (
+            <div className="flex items-center gap-2 text-xs">
+              <span className="text-slate-600 font-semibold">Settlement Mode:</span>
+              <select
+                value={editPaidMode}
+                onChange={(e) => setEditPaidMode(e.target.value as 'cash' | 'bank_transfer')}
+                className="bg-white border border-slate-300 rounded px-2 py-1 text-xs font-semibold text-slate-800"
+              >
+                <option value="cash">Cash at Counter</option>
+                <option value="bank_transfer">Bank Transfer</option>
+              </select>
+            </div>
+          )}
+
+          {isPaymentTreatmentChanged && (
+            <div className="p-2.5 bg-amber-50 border border-amber-300 rounded-lg text-[11px] text-amber-950 space-y-2">
+              <p className="font-semibold">
+                {editPaymentTreatment === 'add_to_khata'
+                  ? `Reversing cash receipt and posting PKR ${editGrandTotal.toFixed(2)} to Customer/Sub-Shop Khata debt.`
+                  : `Clearing Khata debit of PKR ${(Number(sale.balanceAddedToCredit) || 0).toFixed(2)} and recording PKR ${editGrandTotal.toFixed(2)} as Paid (${editPaidMode.replace('_', ' ')}).`}
+              </p>
+              <label className="flex items-center gap-2 cursor-pointer font-bold">
+                <input
+                  type="checkbox"
+                  checked={confirmPaymentChange}
+                  onChange={(e) => setConfirmPaymentChange(e.target.checked)}
+                  className="rounded border-amber-500 text-[#071F49]"
+                />
+                <span>Confirm updating payment treatment and financial ledgers</span>
+              </label>
+            </div>
+          )}
+        </div>
 
         {/* Reason, Due Date & Remarks */}
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">

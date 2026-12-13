@@ -3,6 +3,7 @@ import { createPortal } from 'react-dom';
 import { Printer, X, FileText, Phone, MapPin, Check, Receipt, Download } from 'lucide-react';
 import type { SaleDocument, CustomerDocument } from '../../types/database';
 import { formatDate, amountToWords, formatInvoiceDisplay, getInvoiceBusinessDate } from '../../utils/formatters';
+import { shouldShowItemDiscountPercentage, formatSaleItemDiscountPercent } from '../../utils/invoiceDiscountDisplay';
 import { WhatsAppMessageModal } from '../common/WhatsAppMessageModal';
 import { WhatsAppIcon } from '../common/WhatsAppIcon';
 import { buildInvoiceWhatsAppMessage } from '../../utils/whatsappTemplates';
@@ -85,6 +86,7 @@ export const A4InvoiceModal: React.FC<A4InvoiceModalProps> = ({
   const isCreditSale = sale.paymentMethod === 'credit' || (sale.balanceAddedToCredit || 0) > 0;
   const totalQuantity = sale.items.reduce((sum, item) => sum + (Number(item.quantity) || 0), 0);
   const formattedInvoiceNo = formatInvoiceDisplay(sale.invoiceNo);
+  const showItemDiscountCol = shouldShowItemDiscountPercentage(sale);
 
   const modalContent = (
     <div className="a4-print-modal-root fixed inset-0 z-50 overflow-y-auto bg-slate-900/80 backdrop-blur-sm flex items-center justify-center p-2 sm:p-4 md:p-6 print:p-0 print:m-0 print:bg-white print:static print:block print:overflow-visible">
@@ -110,11 +112,10 @@ export const A4InvoiceModal: React.FC<A4InvoiceModalProps> = ({
               <button
                 type="button"
                 onClick={() => handlePaperSizeChange('thermal')}
-                className={`px-3 py-1.5 rounded transition-colors flex items-center gap-1.5 cursor-pointer ${
-                  paperSize === 'thermal'
-                    ? 'bg-[#F5B51B] text-[#071F49] font-black shadow-xs'
-                    : 'text-slate-300 hover:text-white'
-                }`}
+                className={`px-3 py-1.5 rounded transition-colors flex items-center gap-1.5 cursor-pointer ${paperSize === 'thermal'
+                  ? 'bg-[#F5B51B] text-[#071F49] font-black shadow-xs'
+                  : 'text-slate-300 hover:text-white'
+                  }`}
                 title="80mm Thermal Receipt Machine Printer"
               >
                 <Receipt className="w-3.5 h-3.5" />
@@ -124,11 +125,10 @@ export const A4InvoiceModal: React.FC<A4InvoiceModalProps> = ({
               <button
                 type="button"
                 onClick={() => handlePaperSizeChange('A4')}
-                className={`px-3 py-1.5 rounded transition-colors cursor-pointer ${
-                  paperSize === 'A4'
-                    ? 'bg-[#F5B51B] text-[#071F49] font-black shadow-xs'
-                    : 'text-slate-300 hover:text-white'
-                }`}
+                className={`px-3 py-1.5 rounded transition-colors cursor-pointer ${paperSize === 'A4'
+                  ? 'bg-[#F5B51B] text-[#071F49] font-black shadow-xs'
+                  : 'text-slate-300 hover:text-white'
+                  }`}
                 title="A4 Standard Full Page Laser/Inkjet Printer"
               >
                 A4 Standard
@@ -137,11 +137,10 @@ export const A4InvoiceModal: React.FC<A4InvoiceModalProps> = ({
               <button
                 type="button"
                 onClick={() => handlePaperSizeChange('A5')}
-                className={`px-3 py-1.5 rounded transition-colors cursor-pointer ${
-                  paperSize === 'A5'
-                    ? 'bg-[#F5B51B] text-[#071F49] font-black shadow-xs'
-                    : 'text-slate-300 hover:text-white'
-                }`}
+                className={`px-3 py-1.5 rounded transition-colors cursor-pointer ${paperSize === 'A5'
+                  ? 'bg-[#F5B51B] text-[#071F49] font-black shadow-xs'
+                  : 'text-slate-300 hover:text-white'
+                  }`}
                 title="A5 Half Page Form"
               >
                 A5 Half Page
@@ -259,72 +258,88 @@ export const A4InvoiceModal: React.FC<A4InvoiceModalProps> = ({
 
               {/* Thermal Items Table (7 Columns: S No, Item Description [Title + Publisher + Series], Class, Qty, MRP Price, Sale Price, Total Price) */}
               <div className="text-black my-1">
-                <table className="w-full text-black border-collapse text-[10px] leading-tight font-bold">
+                <table
+                  className={`w-full text-black border-collapse leading-tight font-bold ${
+                    showItemDiscountCol ? 'table-fixed text-[9px]' : 'text-[10px]'
+                  }`}
+                >
                   <thead>
-                    <tr className="border-b-2 border-black font-black uppercase text-[9px]">
-                      <th className="py-1 px-0.5 text-center w-[6%] border-b-2 border-black">S#</th>
-                      <th className="py-1 px-1 text-left w-[34%] border-b-2 border-black">Item Description</th>
-                      <th className="py-1 px-0.5 text-center w-[12%] border-b-2 border-black">Class</th>
-                      <th className="py-1 px-0.5 text-center w-[8%] border-b-2 border-black">Qty</th>
-                      <th className="py-1 px-0.5 text-right w-[13%] border-b-2 border-black">MRP Price</th>
-                      <th className="py-1 px-0.5 text-right w-[13%] border-b-2 border-black">Sale Price</th>
-                      <th className="py-1 px-1 text-right w-[14%] border-b-2 border-black">Total Price</th>
+                    <tr
+                      className={`border-b-2 border-black font-black uppercase ${
+                        showItemDiscountCol ? 'text-[8px]' : 'text-[9px]'
+                      }`}
+                    >
+                      <th className={`py-1 px-[2px] text-center ${showItemDiscountCol ? 'w-[6%]' : 'w-[6%]'} border-b-2 border-black`}>S#</th>
+                      <th className={`py-1 px-0.5 text-left ${showItemDiscountCol ? 'w-[26%]' : 'w-[34%]'} border-b-2 border-black`}>Item Description</th>
+                      <th className={`py-1 px-[2px] text-center ${showItemDiscountCol ? 'w-[11%]' : 'w-[12%]'} border-b-2 border-black`}>Class</th>
+                      <th className={`py-1 px-[2px] text-center ${showItemDiscountCol ? 'w-[8%]' : 'w-[8%]'} border-b-2 border-black`}>Qty</th>
+                      <th className={`py-1 px-[2px] text-right ${showItemDiscountCol ? 'w-[12%]' : 'w-[13%]'} border-b-2 border-black`}>{showItemDiscountCol ? 'MRP' : 'MRP Price'}</th>
+                      {showItemDiscountCol && (
+                        <th className="py-1 px-[2px] text-center w-[9%] border-b-2 border-black">Disc%</th>
+                      )}
+                      <th className={`py-1 px-[2px] text-right ${showItemDiscountCol ? 'w-[13%]' : 'w-[13%]'} border-b-2 border-black`}>{showItemDiscountCol ? 'Rate' : 'Sale Price'}</th>
+                      <th className={`py-1 px-[2px] text-right ${showItemDiscountCol ? 'w-[15%]' : 'w-[14%]'} border-b-2 border-black`}>{showItemDiscountCol ? 'Total' : 'Total Price'}</th>
                     </tr>
                   </thead>
-                  <tbody>
-                    {sale.items.map((item, idx) => {
-                      const mrp = item.unitPrice ?? item.mrp ?? 0;
-                      const salePrice =
-                        typeof item.effectivePrice === 'number'
-                          ? item.effectivePrice
-                          : item.quantity > 0
-                          ? item.lineTotal / item.quantity
-                          : item.sellingPrice ?? item.unitPrice ?? 0;
+                    <tbody>
+                      {sale.items.map((item, idx) => {
+                        const mrp = item.unitPrice ?? item.mrp ?? 0;
+                        const salePrice =
+                          typeof item.effectivePrice === 'number'
+                            ? item.effectivePrice
+                            : item.quantity > 0
+                              ? item.lineTotal / item.quantity
+                              : item.sellingPrice ?? item.unitPrice ?? 0;
 
-                      const publisherSeries = [
-                        item.publisherName && item.publisherName !== 'Unknown' ? item.publisherName : '',
-                        item.seriesName,
-                      ]
-                        .filter(Boolean)
-                        .join(' • ');
+                        const publisherSeries = [
+                          item.publisherName && item.publisherName !== 'Unknown' ? item.publisherName : '',
+                          item.seriesName,
+                        ]
+                          .filter(Boolean)
+                          .join(' • ');
 
-                      const itemClass = item.targetClass || (item as any).className || '—';
+                        const itemClass = item.targetClass || (item as any).className || '—';
 
-                      return (
-                        <tr key={idx} className="align-top border-b border-black">
-                          <td className="py-1 px-0.5 text-center font-black text-black font-mono">
-                            {idx + 1}
-                          </td>
-                          <td className="py-1 px-1 text-left">
-                            <div className="thermal-item-title font-black text-black leading-snug break-words">
-                              {item.productName}
-                            </div>
-                            {publisherSeries && (
-                              <div className="thermal-item-subtext text-[9px] text-black font-black leading-tight mt-0.5">
-                                {publisherSeries}
+                        return (
+                          <tr key={idx} className="align-top border-b border-black">
+                            <td className="py-1 px-0.5 text-center font-black text-black font-mono">
+                              {idx + 1}
+                            </td>
+                            <td className="py-1 px-1 text-left">
+                              <div className="thermal-item-title font-black text-black leading-snug break-words">
+                                {item.productName}
                               </div>
+                              {publisherSeries && (
+                                <div className="thermal-item-subtext text-[9px] text-black font-black leading-tight mt-0.5">
+                                  {publisherSeries}
+                                </div>
+                              )}
+                            </td>
+                            <td className="py-1 px-0.5 text-center font-black text-black break-words">
+                              {itemClass}
+                            </td>
+                            <td className="py-1 px-0.5 text-center font-black text-black font-mono">
+                              {item.quantity}
+                            </td>
+                            <td className="py-1 px-0.5 text-right font-mono font-bold text-black">
+                              {mrp > 0 ? mrp.toFixed(2) : salePrice.toFixed(2)}
+                            </td>
+                            {showItemDiscountCol && (
+                              <td className="py-1 px-0.5 text-center font-mono font-black text-black">
+                                {formatSaleItemDiscountPercent(item)}
+                              </td>
                             )}
-                          </td>
-                          <td className="py-1 px-0.5 text-center font-black text-black break-words">
-                            {itemClass}
-                          </td>
-                          <td className="py-1 px-0.5 text-center font-black text-black font-mono">
-                            {item.quantity}
-                          </td>
-                          <td className="py-1 px-0.5 text-right font-mono font-bold text-black">
-                            {mrp > 0 ? mrp.toFixed(2) : salePrice.toFixed(2)}
-                          </td>
-                          <td className="py-1 px-0.5 text-right font-mono font-black text-black">
-                            {salePrice.toFixed(2)}
-                          </td>
-                          <td className="py-1 px-1 text-right font-mono font-black text-black">
-                            {item.lineTotal.toFixed(2)}
-                          </td>
-                        </tr>
-                      );
-                    })}
-                  </tbody>
-                </table>
+                            <td className="py-1 px-0.5 text-right font-mono font-black text-black">
+                              {salePrice.toFixed(2)}
+                            </td>
+                            <td className="py-1 px-1 text-right font-mono font-black text-black">
+                              {item.lineTotal.toFixed(2)}
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
               </div>
 
               <div className="border-b-2 border-dashed border-black my-2" />
@@ -442,11 +457,10 @@ export const A4InvoiceModal: React.FC<A4InvoiceModalProps> = ({
             /* ========================================================================= */
             <div
               id="a4-invoice-sheet"
-              className={`bg-white text-black font-sans mx-auto transition-all shadow-md print:shadow-none print:border-none border border-slate-300 print:p-0 print:m-0 print:w-full print:max-w-full print:min-h-0 ${
-                paperSize === 'A4'
-                  ? 'w-full max-w-[210mm] min-h-[297mm] p-8 sm:p-10'
-                  : 'w-full max-w-[210mm] min-h-[148mm] p-6'
-              }`}
+              className={`bg-white text-black font-sans mx-auto transition-all shadow-md print:shadow-none print:border-none border border-slate-300 print:p-0 print:m-0 print:w-full print:max-w-full print:min-h-0 ${paperSize === 'A4'
+                ? 'w-full max-w-[210mm] min-h-[297mm] p-8 sm:p-10'
+                : 'w-full max-w-[210mm] min-h-[148mm] p-6'
+                }`}
               style={{ boxSizing: 'border-box' }}
             >
               {/* 1. SHOP HEADER */}
@@ -495,8 +509,8 @@ export const A4InvoiceModal: React.FC<A4InvoiceModalProps> = ({
                         {sale.customerType === 'wholesaler'
                           ? 'Wholesaler'
                           : sale.customerType === 'marketshop'
-                          ? 'Market Shop'
-                          : 'Parchon (Counter)'}
+                            ? 'Market Shop'
+                            : 'Parchon (Counter)'}
                       </span>
                     </div>
                     {sale.customerId && (
@@ -545,6 +559,9 @@ export const A4InvoiceModal: React.FC<A4InvoiceModalProps> = ({
                       <th className="py-2 px-2 print:py-1 print:px-1.5 border-r border-black w-36 print:w-32">Publisher, Series, Class</th>
                       <th className="py-2 px-1.5 print:py-1 print:px-1 text-center w-12 border-r border-black">Qty.</th>
                       <th className="py-2 px-2 print:py-1 print:px-1.5 text-right w-24 print:w-20 border-r border-black">MRP Rate (PKR)</th>
+                      {showItemDiscountCol && (
+                        <th className="py-2 px-2 print:py-1 print:px-1.5 text-center w-20 print:w-16 border-r border-black">Discount %</th>
+                      )}
                       <th className="py-2 px-2 print:py-1 print:px-1.5 text-right w-24 print:w-20 border-r border-black">Discount Price</th>
                       <th className="py-2 px-2.5 print:py-1 print:px-1.5 text-right w-28 print:w-24">Total Amount (PKR)</th>
                     </tr>
@@ -564,8 +581,8 @@ export const A4InvoiceModal: React.FC<A4InvoiceModalProps> = ({
                         typeof item.effectivePrice === 'number'
                           ? item.effectivePrice
                           : item.quantity > 0
-                          ? item.lineTotal / item.quantity
-                          : item.sellingPrice ?? item.unitPrice ?? 0;
+                            ? item.lineTotal / item.quantity
+                            : item.sellingPrice ?? item.unitPrice ?? 0;
 
                       return (
                         <tr key={idx} className="hover:bg-slate-50 print:hover:bg-transparent">
@@ -591,6 +608,11 @@ export const A4InvoiceModal: React.FC<A4InvoiceModalProps> = ({
                           <td className="py-1.5 px-2 print:py-0.5 print:px-1.5 text-right font-mono text-black border-r border-black">
                             {mrp.toFixed(2)}
                           </td>
+                          {showItemDiscountCol && (
+                            <td className="py-1.5 px-2 print:py-0.5 print:px-1.5 text-center font-mono font-bold text-black border-r border-black">
+                              {formatSaleItemDiscountPercent(item)}
+                            </td>
+                          )}
                           <td className="py-1.5 px-2 print:py-0.5 print:px-1.5 text-right font-mono font-medium text-black border-r border-black">
                             {discountPrice.toFixed(2)}
                           </td>
@@ -735,8 +757,8 @@ export const A4InvoiceModal: React.FC<A4InvoiceModalProps> = ({
                 {paperSize === 'thermal'
                   ? 'Thermal Machine (80mm POS Roll)'
                   : paperSize === 'A4'
-                  ? 'A4 Standard (Full Page)'
-                  : 'A5 (Half Page)'}
+                    ? 'A4 Standard (Full Page)'
+                    : 'A5 (Half Page)'}
               </strong>
             </span>
           </div>
@@ -769,8 +791,8 @@ export const A4InvoiceModal: React.FC<A4InvoiceModalProps> = ({
                 {isPrinting
                   ? 'Printing...'
                   : paperSize === 'thermal'
-                  ? 'Print Thermal Bill'
-                  : 'Print Invoice'}
+                    ? 'Print Thermal Bill'
+                    : 'Print Invoice'}
               </span>
             </button>
           </div>
@@ -839,9 +861,8 @@ export const A4InvoiceModal: React.FC<A4InvoiceModalProps> = ({
             background: #ffffff !important;
           }
 
-          ${
-            paperSize === 'thermal'
-              ? `
+          ${paperSize === 'thermal'
+          ? `
           #thermal-receipt-sheet {
             position: static !important;
             display: block !important;
@@ -919,7 +940,7 @@ export const A4InvoiceModal: React.FC<A4InvoiceModalProps> = ({
             margin: 0;
           }
           `
-              : `
+          : `
           #a4-invoice-sheet {
             position: static !important;
             display: block !important;
@@ -969,7 +990,7 @@ export const A4InvoiceModal: React.FC<A4InvoiceModalProps> = ({
             page-break-inside: avoid !important;
           }
           `
-          }
+        }
         }
       `}</style>
 

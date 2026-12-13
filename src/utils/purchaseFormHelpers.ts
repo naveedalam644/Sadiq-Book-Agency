@@ -427,8 +427,18 @@ export const normalizeSeriesString = (val?: string): string => {
     .replace(/ofy/g, 'fy');
 };
 
+const normalizeSeriesExact = (val?: string): string =>
+  (val || '').replace(/\s+/g, ' ').trim().toLowerCase();
+
+const stripSeriesPrefix = (val: string): string =>
+  val.replace(/^(ser_|series_)/, '');
+
 /**
- * Intelligent series matcher supporting ID, seriesName, and title substring.
+ * Exact series matcher using canonical seriesId / seriesName equality.
+ * - Never matches a shorter series name inside a longer series name (e.g. "New Kingdom" vs "Kingdom").
+ * - When a product already carries an explicit `seriesId` or `seriesName`, ONLY exact series equality
+ *   is evaluated (no title substring fallbacks).
+ * - Falls back to title matching ONLY for legacy products lacking both `seriesId` and `seriesName`.
  */
 export const matchesSeriesHierarchy = (
   product: ProductDocument,
@@ -437,50 +447,75 @@ export const matchesSeriesHierarchy = (
 ): boolean => {
   if (!seriesFilter || seriesFilter === 'all') return true;
 
-  const targetId = seriesFilter.trim();
-  const targetIdLower = targetId.toLowerCase();
-  const targetNorm = normalizeSeriesString(targetId.replace(/^(ser_|series_)/, ''));
-  const targetName = (seriesName || '').trim().toLowerCase();
-  const targetNameNorm = normalizeSeriesString(targetName);
+  const targetIdRaw = seriesFilter.trim();
+  const targetIdLower = targetIdRaw.toLowerCase();
+  const targetIdCompact = normalizeSeriesString(stripSeriesPrefix(targetIdLower));
+  const targetNameExact = normalizeSeriesExact(seriesName);
+  const targetNameCompact = normalizeSeriesString(targetNameExact);
 
   const prodSerId = (product.seriesId || '').trim().toLowerCase();
-  const prodSerIdNorm = normalizeSeriesString(prodSerId.replace(/^(ser_|series_)/, ''));
-  const prodSerName = (product.seriesName || '').trim().toLowerCase();
-  const prodSerNameNorm = normalizeSeriesString(prodSerName);
+  const prodSerIdCompact = normalizeSeriesString(stripSeriesPrefix(prodSerId));
+  const prodSerNameExact = normalizeSeriesExact(product.seriesName);
+  const prodSerNameCompact = normalizeSeriesString(prodSerNameExact);
 
-  // 1. Direct ID match
+  // 1. Direct canonical Series ID equality
   if (prodSerId && prodSerId === targetIdLower) return true;
-  if (prodSerIdNorm && targetNorm && prodSerIdNorm === targetNorm) return true;
+  if (prodSerIdCompact && targetIdCompact && prodSerIdCompact === targetIdCompact) return true;
 
-  // 2. Name-based match with targetName
-  if (targetName) {
-    if (prodSerName && (prodSerName === targetName || prodSerName.includes(targetName) || targetName.includes(prodSerName))) {
-      return true;
-    }
-    if (prodSerNameNorm && targetNameNorm && (prodSerNameNorm.includes(targetNameNorm) || targetNameNorm.includes(prodSerNameNorm))) {
-      return true;
-    }
-    if (product.title && product.title.toLowerCase().includes(targetName)) {
-      return true;
-    }
-    const titleNorm = normalizeSeriesString(product.title);
-    if (titleNorm && targetNameNorm && targetNameNorm.length >= 3) {
-      if (titleNorm.includes(targetNameNorm) || (targetNameNorm.length >= 4 && titleNorm.includes(targetNameNorm.slice(0, 5)))) {
+  // 2. Product already has explicit series metadata (seriesId or seriesName):
+  //    enforce strict equality on exact series identity — never partial .includes() or title hijack.
+  if (prodSerId || prodSerNameExact) {
+    if (prodSerNameExact) {
+      if (targetNameExact && prodSerNameExact === targetNameExact) return true;
+      if (targetNameCompact && prodSerNameCompact && prodSerNameCompact === targetNameCompact) {
         return true;
       }
+
+      const isPrefixedId = /^(ser_|series_)/.test(targetIdLower);
+      if (!isPrefixedId) {
+        if (prodSerNameExact === normalizeSeriesExact(targetIdRaw)) return true;
+        if (prodSerNameCompact && targetIdCompact && prodSerNameCompact === targetIdCompact) {
+          return true;
+        }
+      } else if (product.publisherId && prodSerNameCompact) {
+        // Support deterministic `ser_<pubSlug>_<serSlug>` equality even when product lacks `seriesId`
+        // and caller only provided `series.id` without `seriesName`.
+        const pubSlugCompact = normalizeSeriesString(
+          product.publisherId.trim().toLowerCase().replace(/^pub_/, '').slice(0, 20)
+        );
+        if (pubSlugCompact && targetIdCompact.startsWith(pubSlugCompact)) {
+          const derivedSerCompact = targetIdCompact.slice(pubSlugCompact.length);
+          if (derivedSerCompact && derivedSerCompact === prodSerNameCompact) {
+            return true;
+          }
+        }
+      }
+    }
+
+    return false;
+  }
+
+  // 3. Legacy fallback ONLY for old products missing BOTH product.seriesId and product.seriesName
+  const titleExact = normalizeSeriesExact(product.title);
+  const titleCompact = normalizeSeriesString(product.title);
+
+  if (targetNameExact && titleExact) {
+    if (titleExact === targetNameExact) return true;
+    const escaped = targetNameExact.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const wordsPattern = new RegExp(`(^|\\W)${escaped}(\\W|$)`, 'i');
+    if (wordsPattern.test(titleExact)) return true;
+    if (
+      titleCompact &&
+      targetNameCompact &&
+      targetNameCompact.length >= 4 &&
+      titleCompact.includes(targetNameCompact)
+    ) {
+      return true;
     }
   }
 
-  // 3. Match targetId as series name or title substring
-  if (prodSerName && (prodSerName === targetIdLower || prodSerName.includes(targetIdLower) || targetIdLower.includes(prodSerName))) {
-    return true;
-  }
-  if (prodSerNameNorm && targetNorm && (prodSerNameNorm.includes(targetNorm) || targetNorm.includes(prodSerNameNorm))) {
-    return true;
-  }
-  if (targetNorm && targetNorm.length >= 3) {
-    const titleNorm = normalizeSeriesString(product.title);
-    if (titleNorm && (titleNorm.includes(targetNorm) || (targetNorm.length >= 4 && titleNorm.includes(targetNorm.slice(0, 5))))) {
+  if (!/^(ser_|series_)/.test(targetIdLower) && targetIdCompact && targetIdCompact.length >= 3) {
+    if (titleCompact && titleCompact.includes(targetIdCompact)) {
       return true;
     }
   }
@@ -541,6 +576,7 @@ export interface ProductFilterCriteria {
   stockStatus?: 'all' | 'in_stock' | 'low_stock' | 'out_of_stock';
   publisherId?: string | 'all';
   seriesId?: string | 'all';
+  seriesName?: string;
   targetClass?: string | 'all';
   searchTerm?: string;
 }
@@ -598,7 +634,7 @@ export const matchesProductFilters = (
   if (
     filters.seriesId &&
     filters.seriesId !== 'all' &&
-    !matchesSeriesHierarchy(product, filters.seriesId)
+    !matchesSeriesHierarchy(product, filters.seriesId, filters.seriesName)
   ) {
     return false;
   }

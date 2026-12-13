@@ -24,6 +24,42 @@ const roundCost = (val: number): number => {
 /**
  * Maps an existing SaleItem into an editable line item preserving historical metadata and cost snapshot.
  */
+export type InvoicePaymentTreatment = 'add_to_khata' | 'paid';
+
+export const resolveInitialPaymentTreatment = (
+  sale?: { paymentMethod?: string; paymentStatus?: string; balanceAddedToCredit?: number } | null
+): InvoicePaymentTreatment => {
+  if (!sale) return 'paid';
+  if (
+    sale.paymentMethod === 'credit' ||
+    (Number(sale.balanceAddedToCredit) || 0) > 0 ||
+    sale.paymentStatus === 'unpaid' ||
+    sale.paymentStatus === 'partial'
+  ) {
+    return 'add_to_khata';
+  }
+  return 'paid';
+};
+
+export const computePreviewPaymentAmounts = (
+  selectedTreatment: InvoicePaymentTreatment,
+  initialTreatment: InvoicePaymentTreatment,
+  grandTotal: number,
+  oldPaymentApplied: number
+): { previewPaid: number; previewRemaining: number } => {
+  if (selectedTreatment !== initialTreatment) {
+    if (selectedTreatment === 'paid') {
+      return { previewPaid: roundMoney(grandTotal), previewRemaining: 0 };
+    }
+    return { previewPaid: 0, previewRemaining: roundMoney(grandTotal) };
+  }
+  const paid = roundMoney(oldPaymentApplied);
+  return {
+    previewPaid: paid,
+    previewRemaining: Math.max(0, roundMoney(grandTotal - paid)),
+  };
+};
+
 export const mapSaleItemToEditable = (it: SaleItem): UpdateSaleInvoiceItemInput => {
   const unitP = Number(it.unitPrice) || 0;
   const q = Number(it.quantity) || 1;

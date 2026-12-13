@@ -18,12 +18,17 @@ import type {
   InvoiceDueStatus,
   CustomerLedgerDocument,
   CustomerDocument,
+  CustomerSubAccount,
   UserDocument,
 } from '../types/database';
 import { logAuditEvent } from './auditService';
 import { invalidateReceivablesCache } from './financialReportService';
 import { getBusinessTodayYMD, getInvoiceBusinessDate } from '../utils/formatters';
-import { buildSettledNonCreditInvoiceItems } from '../utils/subAccountHelpers';
+import {
+  buildSettledNonCreditInvoiceItems,
+  computeUnifiedFifoAllocation,
+  type SubAccountAccountingSummary,
+} from '../utils/subAccountHelpers';
 
 /**
  * Standard rounding helper to guarantee 2 decimal places.
@@ -301,122 +306,18 @@ export function allocateCustomerInvoicesFifo(
   sales: SaleDocument[],
   ledgerEntries: CustomerLedgerDocument[] = [],
   customerBalance: number,
-  asOfDate?: string
+  asOfDate?: string,
+  subAccounts: CustomerSubAccount[] = []
 ): CustomerInvoiceFifoItem[] {
-  // Filter sales that were booked to credit (either balanceAddedToCredit > 0 or paymentMethod === 'credit')
-  const creditSales = sales.filter(
-    (s) => s.balanceAddedToCredit > 0 || s.paymentMethod === 'credit'
-  );
-
-  // Sort sales chronologically: oldest first (using true business date from invoiceNo / saleDate)
-  creditSales.sort((a, b) => {
-    const dateA = getInvoiceBusinessDate(a);
-    const dateB = getInvoiceBusinessDate(b);
-    const dateComp = dateA.localeCompare(dateB);
-    if (dateComp !== 0) return dateComp;
-    return a.invoiceNo.localeCompare(b.invoiceNo);
+  const { creditItems } = computeUnifiedFifoAllocation({
+    sales,
+    ledgerEntries,
+    subAccounts,
+    customerBalance,
+    getSaleBusinessDate: (sale) => getInvoiceBusinessDate(sale),
+    evaluateDueStatus: (input) => getInvoiceDueStatus(input, asOfDate),
   });
-
-  // 1. Identify returns and specific payments from double-entry ledger records
-  const returnCreditsMap = new Map<string, number>();
-  const specificInvoicePaymentMap = new Map<string, number>();
-  let generalPaymentsPool = 0;
-
-  for (const entry of (ledgerEntries || [])) {
-    const amount = Number(entry.amount) || 0;
-    if (amount <= 0) continue;
-
-    // Credit entries in customerLedger represent payments received or credit returns
-    if (entry.entryType === 'credit') {
-      if (entry.referenceInvoiceNo) {
-        // Can be a return credit note or an invoice-specific payment
-        const isReturn = entry.description && entry.description.toLowerCase().includes('return');
-        if (isReturn) {
-          const cur = returnCreditsMap.get(entry.referenceInvoiceNo) || 0;
-          returnCreditsMap.set(entry.referenceInvoiceNo, roundMoney(cur + amount));
-        } else {
-          const cur = specificInvoicePaymentMap.get(entry.referenceInvoiceNo) || 0;
-          specificInvoicePaymentMap.set(entry.referenceInvoiceNo, roundMoney(cur + amount));
-        }
-      } else {
-        generalPaymentsPool = roundMoney(generalPaymentsPool + amount);
-      }
-    }
-  }
-
-  // 2. Compatibility fallback: If ledgerEntries were completely omitted,
-  // allow positive difference between total debt and active customer balance
-  if ((!ledgerEntries || ledgerEntries.length === 0) && customerBalance !== undefined && customerBalance >= 0) {
-    const totalDebtBooked = creditSales.reduce((sum, s) => {
-      const debt = s.balanceAddedToCredit > 0 ? s.balanceAddedToCredit : s.grandTotal;
-      return roundMoney(sum + debt);
-    }, 0);
-    const activeDebt = Math.max(0, roundMoney(customerBalance));
-    generalPaymentsPool = Math.max(0, roundMoney(totalDebtBooked - activeDebt));
-  }
-
-  const items: CustomerInvoiceFifoItem[] = [];
-
-  for (const sale of creditSales) {
-    const effectiveSaleDate = getInvoiceBusinessDate(sale);
-    const isFullReturn = sale.returnStatus === 'full' || (sale as any).isFullReturn === true;
-    const originalCredit = sale.balanceAddedToCredit > 0
-      ? sale.balanceAddedToCredit
-      : Math.max(0, roundMoney(sale.grandTotal - (sale.paymentApplied || 0)));
-
-    if (isFullReturn) {
-      items.push({
-        sale,
-        originalCredit,
-        allocatedPayments: originalCredit,
-        remainingBalance: 0,
-        dueStatus: 'paid',
-        daysOverdue: 0,
-        daysUntilDue: 0,
-        statusLabel: 'Full Return',
-        badgeColor: 'bg-rose-100 text-rose-800 border-rose-200',
-      });
-      continue;
-    }
-
-    const returnCredit = returnCreditsMap.get(sale.invoiceNo) || (sale.totalReturnedAmount || 0);
-    const specificPayment = specificInvoicePaymentMap.get(sale.invoiceNo) || 0;
-
-    let netRemainingDebt = Math.max(0, roundMoney(originalCredit - returnCredit - specificPayment));
-    let allocatedTotal = roundMoney(specificPayment + returnCredit);
-
-    // If general unallocated customer payments exist in ledger, allocate oldest first via FIFO
-    if (netRemainingDebt > 0 && generalPaymentsPool > 0) {
-      const allocFromPool = Math.min(netRemainingDebt, generalPaymentsPool);
-      allocatedTotal = roundMoney(allocatedTotal + allocFromPool);
-      netRemainingDebt = roundMoney(netRemainingDebt - allocFromPool);
-      generalPaymentsPool = roundMoney(generalPaymentsPool - allocFromPool);
-    }
-
-    const dueInfo = getInvoiceDueStatus(
-      {
-        saleDate: effectiveSaleDate,
-        dueDate: sale.dueDate,
-        grandTotal: sale.grandTotal,
-        remainingBalance: netRemainingDebt,
-      },
-      asOfDate
-    );
-
-    items.push({
-      sale,
-      originalCredit,
-      allocatedPayments: allocatedTotal,
-      remainingBalance: netRemainingDebt,
-      dueStatus: dueInfo.status,
-      daysOverdue: dueInfo.daysOverdue,
-      daysUntilDue: dueInfo.daysUntilDue,
-      statusLabel: dueInfo.label,
-      badgeColor: dueInfo.badgeColor,
-    });
-  }
-
-  return items;
+  return creditItems;
 }
 
 const CUSTOMER_FETCH_BATCH_SIZE = 250;
@@ -456,9 +357,16 @@ export function buildCustomerInvoiceHistoryItems(
   sales: SaleDocument[],
   ledgerEntries: CustomerLedgerDocument[] = [],
   customerBalance: number,
-  asOfDate?: string
+  asOfDate?: string,
+  subAccounts: CustomerSubAccount[] = []
 ): CustomerInvoiceFifoItem[] {
-  const creditItems = allocateCustomerInvoicesFifo(sales, ledgerEntries, customerBalance, asOfDate);
+  const creditItems = allocateCustomerInvoicesFifo(
+    sales,
+    ledgerEntries,
+    customerBalance,
+    asOfDate,
+    subAccounts
+  );
   const creditSaleIds = new Set(creditItems.map((item) => item.sale.id || item.sale.invoiceNo));
   const nonCreditItems = buildSettledNonCreditInvoiceItems(sales, creditSaleIds);
 
@@ -471,6 +379,59 @@ export function buildCustomerInvoiceHistoryItems(
   });
 }
 
+export interface CustomerAccountingDetailsResult {
+  invoices: CustomerInvoiceFifoItem[];
+  ledgerEntries: CustomerLedgerDocument[];
+  subAccountSummaries: Map<string, SubAccountAccountingSummary>;
+}
+
+/**
+ * Fetches all sales and ledger records for a customer in one round-trip batch
+ * and computes reconciled FIFO invoice balances + per-sub-shop accounting summaries.
+ */
+export async function getCustomerAccountingDetails(
+  customerId: string,
+  customerBalance: number,
+  subAccounts: CustomerSubAccount[] = [],
+  asOfDate?: string
+): Promise<CustomerAccountingDetailsResult> {
+  if (!db || !customerId) {
+    return { invoices: [], ledgerEntries: [], subAccountSummaries: new Map() };
+  }
+
+  const [salesDocs, ledgerDocs] = await Promise.all([
+    fetchAllDocsByCustomerId('sales', customerId),
+    fetchAllDocsByCustomerId('customerLedger', customerId),
+  ]);
+
+  const sales = salesDocs.map((d) => ({ ...(d.data() as SaleDocument), id: d.id }));
+  const ledgerEntries = ledgerDocs
+    .map((d) => ({ ...(d.data() as CustomerLedgerDocument), id: d.id }))
+    .sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''));
+
+  const { creditItems, subAccountSummaries } = computeUnifiedFifoAllocation({
+    sales,
+    ledgerEntries,
+    subAccounts,
+    customerBalance,
+    getSaleBusinessDate: (sale) => getInvoiceBusinessDate(sale),
+    evaluateDueStatus: (input) => getInvoiceDueStatus(input, asOfDate),
+  });
+
+  const creditSaleIds = new Set(creditItems.map((item) => item.sale.id || item.sale.invoiceNo));
+  const nonCreditItems = buildSettledNonCreditInvoiceItems(sales, creditSaleIds);
+
+  const invoices = [...creditItems, ...nonCreditItems].sort((a, b) => {
+    const dateA = getInvoiceBusinessDate(a.sale);
+    const dateB = getInvoiceBusinessDate(b.sale);
+    const dateComp = dateA.localeCompare(dateB);
+    if (dateComp !== 0) return dateComp;
+    return a.sale.invoiceNo.localeCompare(b.sale.invoiceNo);
+  });
+
+  return { invoices, ledgerEntries, subAccountSummaries };
+}
+
 /**
  * Fetches all sales and ledger records for a customer (across paginated batches so >200
  * historical invoices are never truncated) and returns itemized invoices with FIFO balances.
@@ -480,17 +441,8 @@ export async function getCustomerInvoicesWithFifoBalances(
   customerBalance: number,
   asOfDate?: string
 ): Promise<CustomerInvoiceFifoItem[]> {
-  if (!db || !customerId) return [];
-
-  const [salesDocs, ledgerDocs] = await Promise.all([
-    fetchAllDocsByCustomerId('sales', customerId),
-    fetchAllDocsByCustomerId('customerLedger', customerId),
-  ]);
-
-  const sales = salesDocs.map((d) => ({ ...(d.data() as SaleDocument), id: d.id }));
-  const ledgerEntries = ledgerDocs.map((d) => ({ ...(d.data() as CustomerLedgerDocument), id: d.id }));
-
-  return buildCustomerInvoiceHistoryItems(sales, ledgerEntries, customerBalance, asOfDate);
+  const details = await getCustomerAccountingDetails(customerId, customerBalance, [], asOfDate);
+  return details.invoices;
 }
 
 export interface OverdueReceivablesSummary {

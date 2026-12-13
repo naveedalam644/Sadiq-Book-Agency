@@ -7,6 +7,8 @@ import { Button } from '../common/Button';
 import { WhatsAppIcon } from '../common/WhatsAppIcon';
 import type { CustomerDocument, PaymentDocument } from '../../types/database';
 import { recordCustomerPaymentTransaction } from '../../services/ledgerService';
+import { getCustomerAccountingDetails } from '../../services/dueDateService';
+import type { SubAccountAccountingSummary } from '../../utils/subAccountHelpers';
 import { formatCurrency, getBusinessTodayYMD } from '../../utils/formatters';
 import { WhatsAppMessageModal } from '../common/WhatsAppMessageModal';
 import { buildPaymentReceivedWhatsAppMessage } from '../../utils/whatsappTemplates';
@@ -15,6 +17,7 @@ export interface KhataPaymentModalProps {
   isOpen: boolean;
   onClose: () => void;
   customer: CustomerDocument | null;
+  initialSubAccountId?: string;
   onSuccess: () => void;
 }
 
@@ -22,6 +25,7 @@ export const KhataPaymentModal: React.FC<KhataPaymentModalProps> = ({
   isOpen,
   onClose,
   customer,
+  initialSubAccountId,
   onSuccess,
 }) => {
   const [amount, setAmount] = useState<number | ''>('');
@@ -29,24 +33,34 @@ export const KhataPaymentModal: React.FC<KhataPaymentModalProps> = ({
   const [transactionReference, setTransactionReference] = useState('');
   const [paymentDate, setPaymentDate] = useState(() => getBusinessTodayYMD());
   const [notes, setNotes] = useState('');
+  const [selectedSubAccountId, setSelectedSubAccountId] = useState<string>('');
+  const [paymentSessionId, setPaymentSessionId] = useState<string>('');
+  const [subSummaries, setSubSummaries] = useState<Map<string, SubAccountAccountingSummary>>(new Map());
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
 
   // Success state with receipt info
   const [paymentSuccess, setPaymentSuccess] = useState<{
     receiptNo: string;
+    paymentId: string;
     amount: number;
     paymentMode: 'cash' | 'bank_transfer' | 'cheque';
     transactionReference?: string;
     paymentDate: string;
     newBalance: number;
+    subAccountName?: string;
+    subAccountNewBalance?: number;
   } | null>(null);
   const [isWhatsAppOpen, setIsWhatsAppOpen] = useState(false);
 
   useEffect(() => {
     if (isOpen && customer) {
       const bal = customer.currentBalance || 0;
-      setAmount(bal > 0 ? bal : '');
+      const defaultSubId = initialSubAccountId || '';
+      setSelectedSubAccountId(defaultSubId);
+      setPaymentSessionId(
+        `PAYKHATA-${customer.id.slice(0, 8)}-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`
+      );
       setPaymentMode('cash');
       setTransactionReference('');
       setPaymentDate(getBusinessTodayYMD());
@@ -55,8 +69,32 @@ export const KhataPaymentModal: React.FC<KhataPaymentModalProps> = ({
       setIsSubmitting(false);
       setPaymentSuccess(null);
       setIsWhatsAppOpen(false);
+
+      if (customer.type === 'wholesaler' && (customer.subAccounts?.length || 0) > 0) {
+        getCustomerAccountingDetails(
+          customer.id,
+          Number(customer.currentBalance) || 0,
+          customer.subAccounts || []
+        )
+          .then((res) => {
+            setSubSummaries(res.subAccountSummaries);
+            if (defaultSubId) {
+              const subDebt = res.subAccountSummaries.get(defaultSubId)?.remainingDebt ?? 0;
+              setAmount(subDebt > 0 ? subDebt : bal > 0 ? bal : '');
+            } else {
+              setAmount(bal > 0 ? bal : '');
+            }
+          })
+          .catch(() => {
+            setSubSummaries(new Map());
+            setAmount(bal > 0 ? bal : '');
+          });
+      } else {
+        setSubSummaries(new Map());
+        setAmount(bal > 0 ? bal : '');
+      }
     }
-  }, [isOpen, customer]);
+  }, [isOpen, customer, initialSubAccountId]);
 
   const handleClose = () => {
     setPaymentSuccess(null);
@@ -67,6 +105,15 @@ export const KhataPaymentModal: React.FC<KhataPaymentModalProps> = ({
   const currentBal = customer?.currentBalance || 0;
   const numAmount = Number(amount) || 0;
   const remainingBalance = Math.round((currentBal - numAmount) * 100) / 100;
+  const selectedSubAccount =
+    customer?.subAccounts?.find((s) => s.id === selectedSubAccountId) || null;
+  const selectedSubPendingDebt = selectedSubAccount
+    ? subSummaries.get(selectedSubAccount.id)?.remainingDebt ?? (Number(selectedSubAccount.openingBalance) || 0)
+    : undefined;
+  const remainingSubBalance =
+    selectedSubPendingDebt !== undefined
+      ? Math.round((selectedSubPendingDebt - numAmount) * 100) / 100
+      : undefined;
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -82,6 +129,7 @@ export const KhataPaymentModal: React.FC<KhataPaymentModalProps> = ({
       return;
     }
 
+    if (isSubmitting) return;
     setIsSubmitting(true);
     try {
       const result = await recordCustomerPaymentTransaction({
@@ -91,15 +139,21 @@ export const KhataPaymentModal: React.FC<KhataPaymentModalProps> = ({
         transactionReference: transactionReference.trim() || undefined,
         paymentDate,
         notes: notes.trim() || undefined,
+        subAccountId: selectedSubAccount?.id || undefined,
+        subAccountName: selectedSubAccount?.name || undefined,
+        paymentSessionId: paymentSessionId || undefined,
       });
 
       setPaymentSuccess({
         receiptNo: result.receiptNo,
+        paymentId: result.paymentId,
         amount: numAmount,
         paymentMode,
         transactionReference: transactionReference.trim() || undefined,
         paymentDate,
         newBalance: result.newBalance,
+        subAccountName: selectedSubAccount?.name,
+        subAccountNewBalance: result.subAccountNewBalance,
       });
 
       onSuccess();
@@ -111,11 +165,12 @@ export const KhataPaymentModal: React.FC<KhataPaymentModalProps> = ({
   };
 
   const paymentDocSnapshot: PaymentDocument | null = paymentSuccess && customer ? {
-    id: 'receipt_' + paymentSuccess.receiptNo,
+    id: paymentSuccess.paymentId || 'receipt_' + paymentSuccess.receiptNo,
     receiptNo: paymentSuccess.receiptNo,
     targetType: 'customer_credit',
     referenceId: customer.id,
     partyName: customer.name,
+    ...(selectedSubAccount ? { subAccountId: selectedSubAccount.id, subAccountName: selectedSubAccount.name } : {}),
     amount: paymentSuccess.amount,
     paymentDate: paymentSuccess.paymentDate,
     paymentMode: paymentSuccess.paymentMode,
@@ -226,8 +281,18 @@ export const KhataPaymentModal: React.FC<KhataPaymentModalProps> = ({
                   {formatCurrency(paymentSuccess.amount)}
                 </span>
               </div>
+              {paymentSuccess.subAccountName && (
+                <div className="flex items-center justify-between text-xs pb-2 border-b border-slate-200/80">
+                  <span className="text-slate-500">Sub-Shop ({paymentSuccess.subAccountName}):</span>
+                  <span className="font-mono font-bold text-blue-900">
+                    {paymentSuccess.subAccountNewBalance !== undefined
+                      ? `Remaining: ${formatCurrency(paymentSuccess.subAccountNewBalance)}`
+                      : 'Credited'}
+                  </span>
+                </div>
+              )}
               <div className="flex items-center justify-between text-xs pt-1">
-                <span className="text-slate-500">New Khata Balance:</span>
+                <span className="text-slate-500">Updated Main Wholesaler Balance:</span>
                 <span
                   className={`font-mono font-black text-sm ${
                     paymentSuccess.newBalance > 0
@@ -281,6 +346,51 @@ export const KhataPaymentModal: React.FC<KhataPaymentModalProps> = ({
                 )}
               </div>
             </div>
+
+            {/* Sub-Shop Attribution Selector for Wholesalers */}
+            {customer?.type === 'wholesaler' && (customer.subAccounts?.length || 0) > 0 && (
+              <div className="p-3 bg-blue-50/70 border border-blue-200 rounded-xl space-y-2">
+                <Select
+                  label="Payment Received From (Main Wholesaler or Sub-Shop)"
+                  value={selectedSubAccountId}
+                  onChange={(e) => {
+                    const nextId = e.target.value;
+                    setSelectedSubAccountId(nextId);
+                    if (nextId) {
+                      const subDebt = subSummaries.get(nextId)?.remainingDebt;
+                      if (subDebt !== undefined && subDebt > 0) {
+                        setAmount(subDebt);
+                      }
+                    } else if (currentBal > 0) {
+                      setAmount(currentBal);
+                    }
+                  }}
+                  options={[
+                    { value: '', label: 'Main Wholesaler (General / Unallocated Khata)' },
+                    ...(customer.subAccounts || []).map((sub) => {
+                      const debt = subSummaries.get(sub.id)?.remainingDebt;
+                      const debtSuffix =
+                        debt !== undefined ? ` — Pending: ${formatCurrency(debt)}` : '';
+                      return {
+                        value: sub.id,
+                        label: `${sub.name}${sub.city ? ` (${sub.city})` : ''}${debtSuffix}`,
+                      };
+                    }),
+                  ]}
+                />
+                {selectedSubAccount && remainingSubBalance !== undefined && (
+                  <div className="flex items-center justify-between text-[11px] px-1 text-blue-900">
+                    <span>Sub-Shop Pending Debt: <strong>{formatCurrency(selectedSubPendingDebt || 0)}</strong></span>
+                    <span>
+                      Remaining Sub-Shop Balance:{' '}
+                      <strong className={remainingSubBalance > 0 ? 'text-rose-700' : 'text-emerald-700'}>
+                        {formatCurrency(remainingSubBalance)}
+                      </strong>
+                    </span>
+                  </div>
+                )}
+              </div>
+            )}
 
             {/* Payment Amount & Date */}
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">

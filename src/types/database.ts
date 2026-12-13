@@ -405,6 +405,10 @@ export interface SaleDocument {
     editedByEmail?: string;
     oldGrandTotal: number;
     newGrandTotal: number;
+    oldPaymentMethod?: string;
+    newPaymentMethod?: string;
+    oldPaymentStatus?: string;
+    newPaymentStatus?: string;
     changedItems?: Array<{
       productId: string;
       productName: string;
@@ -476,6 +480,9 @@ export interface PaymentDocument {
   targetType: PaymentTarget;
   referenceId: string; // CustomerId, SupplierId, or SaleId
   partyName: string;
+  subAccountId?: string;
+  subAccountName?: string;
+  paymentSessionId?: string;
   amount: number;
   paymentMode: 'cash' | 'bank_transfer' | 'cheque';
   transactionReference?: string;
@@ -501,6 +508,8 @@ export interface CustomerLedgerDocument {
   runningBalance: number;
   subAccountId?: string;
   subAccountName?: string;
+  subAccountRunningBalance?: number;
+  paymentId?: string;
   recordedByUserId: string;
   recordedByEmail?: string;
   date: string;
