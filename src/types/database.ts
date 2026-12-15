@@ -268,6 +268,11 @@ export interface SupplierDocument {
 export interface PurchaseItem {
   productId: string;
   productName: string;
+  sku?: string;
+  publisherId?: string;
+  publisherName?: string;
+  seriesName?: string;
+  targetClass?: string;
   quantity: number;
   mrp?: number; // Catalog MRP snapshot at intake
   publisherDiscountPercent?: number; // Publisher discount % for this purchase line

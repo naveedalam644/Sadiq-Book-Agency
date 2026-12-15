@@ -28,7 +28,7 @@ import type {
   CustomerType,
 } from '../types/database';
 import { logAuditEvent } from './auditService';
-import { compareSalesNewestFirst, getBusinessTodayYMD, getInvoiceBusinessDate, parseSafeTimestamp } from '../utils/formatters';
+import { compareSalesNewestFirst, formatInvoiceDisplay, getBusinessTodayYMD, getInvoiceBusinessDate, parseSafeTimestamp } from '../utils/formatters';
 import { updateInventorySummaryDeltas } from './summaryService';
 import {
   restoreBatchesInTransaction,
@@ -94,15 +94,88 @@ export const getSalesHistoryPaginated = async (
       filters.endDate
     );
     const term = filters.searchTerm?.trim().toLowerCase() || '';
+    const compactTerm = term.replace(/[^a-z0-9]/g, '');
     const startYMD = filters.startDate ? filters.startDate.split('T')[0] : '';
     const endYMD = filters.endDate ? filters.endDate.split('T')[0] : '';
+
+    // Match invoiceNo regardless of spaces/hyphens ("INV 20261212 0002", "INV-20261212-0002", "INV-01", "INV 01", "150")
+    const matchesSearchCriteria = (s: SaleDocument): boolean => {
+      if (filters.customerId && s.customerId !== filters.customerId) return false;
+      if (!filters.customerId && filters.customerType && filters.customerType !== 'all' && s.customerType !== filters.customerType) {
+        return false;
+      }
+      if (filters.paymentStatus && filters.paymentStatus !== 'all' && s.paymentStatus !== filters.paymentStatus) {
+        return false;
+      }
+      if (term) {
+        const rawInv = (s.invoiceNo || '').toLowerCase();
+        const displayInv = formatInvoiceDisplay(s.invoiceNo || '').toLowerCase();
+        const compactInv = rawInv.replace(/[^a-z0-9]/g, '');
+        const matchesText =
+          rawInv.includes(term) ||
+          displayInv.includes(term) ||
+          (compactTerm.length > 0 && compactInv.includes(compactTerm)) ||
+          (s.customerName || '').toLowerCase().includes(term) ||
+          (s.subAccountName && s.subAccountName.toLowerCase().includes(term)) ||
+          (s.terminalId && s.terminalId.toLowerCase().includes(term));
+        if (!matchesText) return false;
+      }
+      const businessDate = getInvoiceBusinessDate(s);
+      if (startYMD && businessDate < startYMD) return false;
+      if (endYMD && businessDate > endYMD) return false;
+      return true;
+    };
 
     // When text/date filters are applied client-side, scan forward in bounded batches
     // so older Sub-Shop/customer invoices beyond the newest 20 records are still found.
     const batchSize = hasInMemoryFilters ? Math.max(pageSize * 3, 60) : (pageSize + 1);
-    const maxBatches = hasInMemoryFilters ? 12 : 1;
+    const maxBatches = term ? 25 : hasInMemoryFilters ? 12 : 1;
 
     const collectedSales: SaleDocument[] = [];
+    const collectedIds = new Set<string>();
+
+    // Fast O(1) direct invoice lookup on first page when query resembles an invoice number
+    // so even very old invoices beyond the batch scan window are always found cleanly.
+    if (!cursorDoc && term && /^(?:inv[- ]?)?(\d{8}[- ]?\d+|\d+)$/i.test(term)) {
+      const normalizedCandidates = new Set<string>();
+      const rawUpper = filters.searchTerm!.trim().toUpperCase().replace(/\s+/g, '-');
+      normalizedCandidates.add(rawUpper);
+      const datedMatch = rawUpper.match(/^(?:INV-)?(\d{8})-(\d{1,4})$/);
+      if (datedMatch) {
+        normalizedCandidates.add(`INV-${datedMatch[1]}-${datedMatch[2].padStart(4, '0')}`);
+      } else {
+        const seqMatch = rawUpper.match(/^(?:INV-)?(\d+)$/);
+        if (seqMatch) {
+          normalizedCandidates.add(`INV-${seqMatch[1]}`);
+          normalizedCandidates.add(`INV-${seqMatch[1].padStart(2, '0')}`);
+        }
+      }
+
+      const candidateSnaps = await Promise.all(
+        Array.from(normalizedCandidates).map((cand) => getDoc(doc(db!, 'sales', cand)))
+      );
+      for (const snap of candidateSnaps) {
+        if (snap.exists()) {
+          const data = snap.data() as any;
+          let normalizedCreatedAt = data.createdAt;
+          if (data.createdAt?.toDate) {
+            normalizedCreatedAt = data.createdAt.toDate().toISOString();
+          } else if (typeof data.createdAt !== 'string') {
+            normalizedCreatedAt = new Date(parseSafeTimestamp(data.createdAt)).toISOString();
+          }
+          const directSale: SaleDocument = {
+            ...data,
+            id: snap.id,
+            createdAt: normalizedCreatedAt,
+          };
+          if (matchesSearchCriteria(directSale) && !collectedIds.has(directSale.id)) {
+            collectedIds.add(directSale.id);
+            collectedSales.push(directSale);
+          }
+        }
+      }
+    }
+
     let scanCursor = cursorDoc;
     let hasMore = false;
     let nextCursor: QueryDocumentSnapshot<DocumentData> | null = null;
@@ -152,18 +225,10 @@ export const getSalesHistoryPaginated = async (
       let reachedLimitInBatch = false;
       for (const item of mappedSales) {
         const s = item.sale;
-        if (term) {
-          const matchesText =
-            s.invoiceNo.toLowerCase().includes(term) ||
-            s.customerName.toLowerCase().includes(term) ||
-            (s.subAccountName && s.subAccountName.toLowerCase().includes(term)) ||
-            (s.terminalId && s.terminalId.toLowerCase().includes(term));
-          if (!matchesText) continue;
-        }
-        const businessDate = getInvoiceBusinessDate(s);
-        if (startYMD && businessDate < startYMD) continue;
-        if (endYMD && businessDate > endYMD) continue;
+        if (!matchesSearchCriteria(s)) continue;
+        if (collectedIds.has(s.id)) continue;
 
+        collectedIds.add(s.id);
         collectedSales.push(s);
         if (collectedSales.length > pageSize) {
           reachedLimitInBatch = true;

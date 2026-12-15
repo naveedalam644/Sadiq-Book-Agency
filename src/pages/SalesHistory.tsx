@@ -52,6 +52,8 @@ export const SalesHistory: React.FC = () => {
   const [hasMore, setHasMore] = useState(false);
   const cursorRef = useRef<any>(null);
   const isLoadingRef = useRef<boolean>(false);
+  const requestSeqRef = useRef<number>(0);
+  const searchDebounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const sentinelRef = useRef<HTMLDivElement | null>(null);
 
   // Filters
@@ -124,9 +126,18 @@ export const SalesHistory: React.FC = () => {
   };
 
   const loadSales = useCallback(async (isNew = false) => {
-    if (isLoadingRef.current) return;
+    if (!isNew && isLoadingRef.current) return;
+    if (isNew && searchDebounceRef.current) {
+      clearTimeout(searchDebounceRef.current);
+      searchDebounceRef.current = null;
+    }
+
+    const requestSeq = isNew ? ++requestSeqRef.current : requestSeqRef.current;
     isLoadingRef.current = true;
     setIsLoading(true);
+    if (isNew) {
+      cursorRef.current = null;
+    }
 
     try {
       const filters: SalesHistoryFilters = {
@@ -139,6 +150,9 @@ export const SalesHistory: React.FC = () => {
 
       const cursor = isNew ? null : cursorRef.current;
       const res = await getSalesHistoryPaginated(filters, cursor);
+
+      // Ignore stale out-of-order responses when a newer search/filter replaced this query
+      if (requestSeq !== requestSeqRef.current) return;
 
       cursorRef.current = res.nextCursor;
       setHasMore(res.hasMore);
@@ -161,6 +175,7 @@ export const SalesHistory: React.FC = () => {
       if (invoiceNos.length > 0) {
         getSaleReturnSummariesForInvoices(invoiceNos)
           .then((summaries) => {
+            if (requestSeq !== requestSeqRef.current) return;
             setReturnSummariesMap((prev) => (isNew ? summaries : { ...prev, ...summaries }));
           })
           .catch((err) => console.warn('Could not load return summaries:', err));
@@ -170,14 +185,35 @@ export const SalesHistory: React.FC = () => {
     } catch (err) {
       console.error('Failed to load sales history:', err);
     } finally {
-      setIsLoading(false);
-      isLoadingRef.current = false;
+      if (requestSeq === requestSeqRef.current) {
+        setIsLoading(false);
+        isLoadingRef.current = false;
+      }
     }
   }, [searchTerm, startDate, endDate, customerType, paymentStatus]);
 
   useEffect(() => {
-    loadSales(true);
-  }, [customerType, paymentStatus, startDate, endDate, loadSales]);
+    if (searchDebounceRef.current) {
+      clearTimeout(searchDebounceRef.current);
+      searchDebounceRef.current = null;
+    }
+
+    if (!searchTerm.trim()) {
+      loadSales(true);
+      return;
+    }
+
+    searchDebounceRef.current = setTimeout(() => {
+      loadSales(true);
+    }, 220);
+
+    return () => {
+      if (searchDebounceRef.current) {
+        clearTimeout(searchDebounceRef.current);
+        searchDebounceRef.current = null;
+      }
+    };
+  }, [customerType, paymentStatus, startDate, endDate, searchTerm, loadSales]);
 
   // Progressive infinite scroll: automatically loads older invoices as user scrolls near bottom
   useEffect(() => {

@@ -1989,7 +1989,7 @@ export const CustomerDetailModal: React.FC<CustomerDetailModalProps> = ({
                           <div>
                             <div className="font-bold text-slate-900">{p.title}</div>
                             <div className="text-[11px] text-slate-500 font-mono">
-                              SKU: {p.sku} • Stock: {p.currentStock} {p.publisherName ? `• ${p.publisherName}` : ''}
+                              Class: {p.targetClass || p.className || 'N/A'} • Stock: {p.currentStock} {p.publisherName ? `• ${p.publisherName}` : ''}
                             </div>
                           </div>
                           <div className="text-right">

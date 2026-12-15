@@ -1418,6 +1418,14 @@ export const POS: React.FC = () => {
               searchResults.map((product) => {
                 const isOutOfStock = (product.currentStock || 0) <= 0;
                 const inCart = items.find((i) => i.productId === product.id);
+                const mrpVal = Number(product.retailPrice || product.originalPrice) || 0;
+                const pubDiscRaw =
+                  typeof product.publisherDiscountPercent === 'number'
+                    ? product.publisherDiscountPercent
+                    : mrpVal > 0 && typeof product.costPrice === 'number' && product.costPrice >= 0
+                    ? Math.max(0, Math.round(((mrpVal - product.costPrice) / mrpVal) * 10000) / 100)
+                    : 0;
+                const pubDiscLabel = `${Number(pubDiscRaw.toFixed(2))}%`;
 
                 return (
                   <div
@@ -1429,60 +1437,31 @@ export const POS: React.FC = () => {
                         <span className="font-bold text-sm text-slate-900 leading-tight">
                           {product.title}
                         </span>
-                        <span className="px-2 py-0.5 bg-slate-100 text-slate-700 text-[10px] font-mono font-bold rounded">
-                          {product.sku}
-                        </span>
                       </div>
 
                       <div className="flex flex-wrap items-center gap-2 sm:gap-3 text-xs text-slate-500">
-                        {(product.classification === 'book' || product.publisherName) && (
-                          <span>
-                            Publisher: <span className="font-medium text-slate-800">{product.publisherName || 'Unknown'}</span>
-                          </span>
-                        )}
-                        {product.seriesName && (
-                          <>
-                            <span>•</span>
-                            <span>
-                              Series: <span className="font-medium text-indigo-700 bg-indigo-50 px-1.5 py-0.5 rounded">{product.seriesName}</span>
+                        <span>
+                          Publisher: <span className="font-medium text-slate-800">{product.publisherName || 'Unknown'}</span>
+                        </span>
+                        <span>•</span>
+                        <span>
+                          Series:{' '}
+                          {product.seriesName ? (
+                            <span className="font-medium text-indigo-700 bg-indigo-50 px-1.5 py-0.5 rounded">
+                              {product.seriesName}
                             </span>
-                          </>
-                        )}
-                        {(product.notebookSize || product.notebookSheets || product.notebookGrammage) && (
-                          <span className="font-bold text-amber-900 bg-amber-50 border border-amber-200/80 px-2 py-0.5 rounded text-[11px]">
-                            {[
-                              product.notebookSize,
-                              product.notebookSheets ? `${product.notebookSheets} Sheets` : '',
-                              product.notebookGrammage,
-                            ]
-                              .filter(Boolean)
-                              .join(' • ')}
-                          </span>
-                        )}
-                        {(product.targetClass || product.className) && (
-                          <>
-                            <span>•</span>
-                            <span className="font-bold text-blue-900 bg-blue-100 border border-blue-200 px-1.5 py-0.5 rounded text-[11px]">
-                              Class: {product.targetClass || product.className}
-                            </span>
-                          </>
-                        )}
-                        {product.edition && (
-                          <>
-                            <span>•</span>
-                            <span className="text-slate-600 font-medium">
-                              {product.edition}
-                            </span>
-                          </>
-                        )}
-                        {product.classification !== 'book' && (
-                          <>
-                            <span>•</span>
-                            <span className="capitalize text-slate-500 font-medium">
-                              Type: {product.classification}
-                            </span>
-                          </>
-                        )}
+                          ) : (
+                            <span className="text-slate-600">—</span>
+                          )}
+                        </span>
+                        <span>•</span>
+                        <span className="font-bold text-blue-900 bg-blue-100 border border-blue-200 px-1.5 py-0.5 rounded text-[11px]">
+                          Class: {product.targetClass || product.className || '—'}
+                        </span>
+                        <span>•</span>
+                        <span className="font-semibold text-amber-800 bg-amber-50 border border-amber-200 px-1.5 py-0.5 rounded text-[11px]">
+                          Pub. Disc: {pubDiscLabel}
+                        </span>
                         <span>•</span>
                         <span
                           className={`font-semibold ${

@@ -337,6 +337,17 @@ export interface ProcessSaleResult {
  * 2. Every retry with the same checkoutSessionId targets the exact same invoice number and Firestore document.
  * 3. Never falls back to new Date() for an existing session.
  */
+export const INVOICE_COUNTER_DOC_ID = 'invoice_counter';
+
+/**
+ * Formats a continuous sequential invoice number without daily reset.
+ * Example: 1 -> "INV-01", 9 -> "INV-09", 10 -> "INV-10", 150 -> "INV-150".
+ */
+export const formatSequentialInvoiceNumber = (sequenceNumber: number): string => {
+  const safeSeq = Math.max(1, Math.floor(Number(sequenceNumber) || 1));
+  return `INV-${String(safeSeq).padStart(2, '0')}`;
+};
+
 export const generateInvoiceNumber = (
   checkoutSessionId: string,
   terminalId?: string,
@@ -375,11 +386,9 @@ export const generateInvoiceNumber = (
     cleanTerm = (terminalId || 'T1').replace(/[^A-Za-z0-9]/g, '').slice(0, 3).toUpperCase() || 'T1';
   }
 
-  // Sequential daily invoice numbering starting from 0001 (e.g., INV-20261105-0001)
+  // Continuous sequential invoice numbering (INV-01, INV-02, ..., INV-150)
   if (sequenceNumber !== undefined && sequenceNumber > 0) {
-    const yyyy = `20${yy}`;
-    const seqStr = String(sequenceNumber).padStart(4, '0');
-    return `INV-${yyyy}${mm}${dd}-${seqStr}`;
+    return formatSequentialInvoiceNumber(sequenceNumber);
   }
 
   // Deterministic 32-bit hex hash of checkoutSessionId (64-bit mixer truncated to 8 hex characters / 32 bits)
@@ -467,71 +476,69 @@ export const processSaleTransaction = async (
   const now = new Date().toISOString();
   const todayDateStr = getBusinessTodayYMD();
   const saleDateStr = input.saleDate || todayDateStr;
-  const [sY, sM, sD] = saleDateStr.split('-').map(Number);
-  const effectiveInvoiceDate = new Date(Date.UTC(sY, sM - 1, sD, 12, 0, 0));
 
   // Extract unique products upfront for concurrent pre-fetching
   const uniqueProductIds = Array.from(new Set(input.items.map((item) => item.productId).filter(Boolean)));
 
-  // Daily sequential invoice starting from 0001 (e.g. INV-20261105-0001)
-  let invoiceNo = '';
-  let activeSeqNum = 1;
-  let preloadedBatchesMap = new Map<string, StockBatchDocument[]>();
+  const counterRef = doc(db, 'settings', INVOICE_COUNTER_DOC_ID);
+  const safeSessionLockId = cleanSessionId.replace(/[^a-zA-Z0-9_-]/g, '_');
+  const sessionLockRef = doc(db, 'settings', `invoice_session_${safeSessionLockId}`);
 
-  try {
-    const salesDateQuery = query(
-      collection(db, 'sales'),
-      where('saleDate', '==', saleDateStr)
-    );
+  // Parallel pre-fetch: existing batches, session idempotency check, and atomic counter status
+  const [preloadedBatchesMap, existingSessionQuerySnap, preCounterSnap] = await Promise.all([
+    getActiveBatchesForProducts(uniqueProductIds),
+    getDocs(
+      query(
+        collection(db, 'sales'),
+        where('checkoutSessionId', '==', cleanSessionId),
+        limit(1)
+      )
+    ),
+    getDoc(counterRef),
+  ]);
 
-    // Concurrently pre-load date sales sequence AND product batches in parallel
-    const [dateSalesSnap, batchMap] = await Promise.all([
-      getDocs(salesDateQuery),
-      getActiveBatchesForProducts(uniqueProductIds),
-    ]);
-    preloadedBatchesMap = batchMap;
-
-    // Idempotency check: Has this exact session already created an invoice?
-    const existingSessionDoc = dateSalesSnap.docs.find(
-      (d) => d.data().checkoutSessionId === cleanSessionId
-    );
-
-    if (existingSessionDoc) {
-      invoiceNo = existingSessionDoc.id;
-    } else {
-      let seqNum = dateSalesSnap.size + 1;
-      activeSeqNum = seqNum;
-      let candidate = generateInvoiceNumber(cleanSessionId, effectiveTerminalId, effectiveInvoiceDate, seqNum);
-      while (dateSalesSnap.docs.some((d) => d.id === candidate || d.data().invoiceNo === candidate)) {
-        seqNum++;
-        activeSeqNum = seqNum;
-        candidate = generateInvoiceNumber(cleanSessionId, effectiveTerminalId, effectiveInvoiceDate, seqNum);
+  // Fast-path idempotent retry if this exact checkoutSessionId already created a sale
+  if (!existingSessionQuerySnap.empty) {
+    const existing = existingSessionQuerySnap.docs[0].data() as SaleDocument;
+    if (existing.terminalId && input.terminalId) {
+      const cleanInputTerm = input.terminalId.replace(/[^A-Za-z0-9]/g, '').slice(0, 3).toUpperCase();
+      if (existing.terminalId.toUpperCase() !== cleanInputTerm) {
+        throw new Error(`Inconsistent session metadata! Stored terminal "${existing.terminalId}" does not match retry terminalId "${input.terminalId}".`);
       }
-
-      // Hardened Anti-Collision: Directly verify with Firestore that candidate does not exist from another session
-      let candidateRef = doc(db, 'sales', candidate);
-      let candidateSnap = await getDoc(candidateRef);
-      while (candidateSnap.exists() && candidateSnap.data()?.checkoutSessionId !== cleanSessionId) {
-        seqNum++;
-        activeSeqNum = seqNum;
-        candidate = generateInvoiceNumber(cleanSessionId, effectiveTerminalId, effectiveInvoiceDate, seqNum);
-        candidateRef = doc(db, 'sales', candidate);
-        candidateSnap = await getDoc(candidateRef);
-      }
-
-      invoiceNo = candidate;
     }
-  } catch (err) {
-    console.warn('Failed to query daily sales sequence, falling back to deterministic session format:', err);
-    invoiceNo = generateInvoiceNumber(cleanSessionId, effectiveTerminalId, effectiveInvoiceDate);
-    // Ensure batches are loaded if error occurred during parallel fetch
-    if (preloadedBatchesMap.size === 0) {
-      preloadedBatchesMap = await getActiveBatchesForProducts(uniqueProductIds);
+    if (existing.sessionCreatedAt && existing.sessionCreatedAt !== input.sessionCreatedAt) {
+      throw new Error(`Inconsistent session metadata! Stored sessionCreatedAt "${existing.sessionCreatedAt}" does not match retry sessionCreatedAt "${input.sessionCreatedAt}".`);
     }
+    return {
+      sale: existing,
+      isDuplicateReturn: true,
+    };
   }
 
-  let saleRef = doc(db, 'sales', invoiceNo);
+  // One-time safe baseline bootstrap if settings/invoice_counter does not yet exist:
+  // Inspect existing historical sales records so live production shops never reset to INV-01
+  // and never overwrite or collide with existing historical invoices.
+  let baselineLastNumber = 0;
+  if (!preCounterSnap.exists()) {
+    const existingSalesSnap = await getDocs(collection(db, 'sales'));
+    let maxSequentialFound = 0;
+    existingSalesSnap.forEach((docSnap) => {
+      const invId = String(docSnap.id || '');
+      const invField = String(docSnap.data()?.invoiceNo || '');
+      for (const candidateStr of [invId, invField]) {
+        const seqMatch = candidateStr.match(/^INV-(\d+)$/i);
+        if (seqMatch) {
+          const parsedNum = Number(seqMatch[1]);
+          if (isFinite(parsedNum) && parsedNum > maxSequentialFound) {
+            maxSequentialFound = parsedNum;
+          }
+        }
+      }
+    });
+    baselineLastNumber = Math.max(existingSalesSnap.size, maxSequentialFound);
+  }
 
+  let invoiceNo = '';
   let finalSaleDoc: SaleDocument | null = null;
   let isDuplicateReturn = false;
   let totalQuantitySold = 0;
@@ -563,15 +570,17 @@ export const processSaleTransaction = async (
           });
         });
 
-        // Parallel fetch: Sale Doc + Customer + All Products + All Batches + All Discounts in 1 round-trip
+        // Parallel fetch: Session Lock + Counter + Customer + All Products + All Batches + All Discounts
         const [
-          saleSnap,
+          sessionLockSnap,
+          counterSnap,
           custSnap,
           prodSnaps,
           batchSnaps,
           discSnaps,
         ] = await Promise.all([
-          transaction.get(saleRef),
+          transaction.get(sessionLockRef),
+          transaction.get(counterRef),
           customerRef ? transaction.get(customerRef) : Promise.resolve(null),
           Promise.all(uniqueProductIds.map((pid) => transaction.get(doc(db!, 'products', pid)))),
           Promise.all(batchIdsToRead.map((bid) => transaction.get(doc(db!, STOCK_BATCHES_COLLECTION, bid)))),
@@ -581,32 +590,66 @@ export const processSaleTransaction = async (
         ]);
 
         // ---------------------------------------------------------------------------------
-        // STEP 1b: IDEMPOTENCY CHECK & SESSION VERIFICATION
+        // STEP 1b: ATOMIC IDEMPOTENCY LOCK CHECK & CONTINUOUS COUNTER ALLOCATION
         // ---------------------------------------------------------------------------------
-        if (saleSnap.exists()) {
+        if (sessionLockSnap.exists()) {
+          const lockData = sessionLockSnap.data() as { invoiceNo?: string };
+          if (lockData?.invoiceNo) {
+            const existingSaleSnap = await transaction.get(doc(db!, 'sales', lockData.invoiceNo));
+            if (existingSaleSnap.exists()) {
+              const existing = existingSaleSnap.data() as SaleDocument;
+              if (existing.terminalId && input.terminalId) {
+                const cleanInputTerm = input.terminalId.replace(/[^A-Za-z0-9]/g, '').slice(0, 3).toUpperCase();
+                if (existing.terminalId.toUpperCase() !== cleanInputTerm) {
+                  throw new Error(`Inconsistent session metadata! Stored terminal "${existing.terminalId}" does not match retry terminalId "${input.terminalId}".`);
+                }
+              }
+              if (existing.sessionCreatedAt && existing.sessionCreatedAt !== input.sessionCreatedAt) {
+                throw new Error(`Inconsistent session metadata! Stored sessionCreatedAt "${existing.sessionCreatedAt}" does not match retry sessionCreatedAt "${input.sessionCreatedAt}".`);
+              }
+              finalSaleDoc = existing;
+              isDuplicateReturn = true;
+              return;
+            }
+          }
+        }
+
+        const currentCounterLast = counterSnap.exists()
+          ? Math.max(0, Math.floor(Number(counterSnap.data()?.lastNumber) || 0))
+          : baselineLastNumber;
+        let allocatedSeq = currentCounterLast + 1;
+        let candidateInvoiceNo = formatSequentialInvoiceNumber(allocatedSeq);
+        let saleRef = doc(db!, 'sales', candidateInvoiceNo);
+        let saleSnap = await transaction.get(saleRef);
+
+        let guardSteps = 0;
+        while (saleSnap.exists()) {
           const existing = saleSnap.data() as SaleDocument;
-          // Verify stored checkoutSessionId matches attempting session (idempotent retry)
           if (existing.checkoutSessionId === cleanSessionId) {
-            // Verify terminal consistency on retry if both specify terminal
             if (existing.terminalId && input.terminalId) {
               const cleanInputTerm = input.terminalId.replace(/[^A-Za-z0-9]/g, '').slice(0, 3).toUpperCase();
               if (existing.terminalId.toUpperCase() !== cleanInputTerm) {
                 throw new Error(`Inconsistent session metadata! Stored terminal "${existing.terminalId}" does not match retry terminalId "${input.terminalId}".`);
               }
             }
-            // Verify sessionCreatedAt consistency on retry
             if (existing.sessionCreatedAt && existing.sessionCreatedAt !== input.sessionCreatedAt) {
               throw new Error(`Inconsistent session metadata! Stored sessionCreatedAt "${existing.sessionCreatedAt}" does not match retry sessionCreatedAt "${input.sessionCreatedAt}".`);
             }
-            // Exact same checkout session retried idempotently
             finalSaleDoc = existing;
             isDuplicateReturn = true;
             return;
           }
-
-          // If document exists with a DIFFERENT session, candidate ID was claimed concurrently
-          throw new Error(`CONCURRENCY_RETRY_CLAIMED:${invoiceNo}`);
+          guardSteps++;
+          if (guardSteps > 50) {
+            throw new Error(`CONCURRENCY_RETRY_CLAIMED:${candidateInvoiceNo}`);
+          }
+          allocatedSeq++;
+          candidateInvoiceNo = formatSequentialInvoiceNumber(allocatedSeq);
+          saleRef = doc(db!, 'sales', candidateInvoiceNo);
+          saleSnap = await transaction.get(saleRef);
         }
+
+        invoiceNo = candidateInvoiceNo;
 
         // ---------------------------------------------------------------------------------
         // STEP 2: AUTHORITATIVE PRODUCT READS & STOCK VERIFICATION
@@ -987,6 +1030,26 @@ export const processSaleTransaction = async (
     };
 
     transaction.set(saleRef, saleDoc);
+    transaction.set(
+      counterRef,
+      {
+        lastNumber: allocatedSeq,
+        lastInvoiceNo: invoiceNo,
+        ...(counterSnap.exists()
+          ? {}
+          : { initializedFromSalesCount: baselineLastNumber, initializedAt: now }),
+        updatedAt: now,
+        updatedBy: effectiveOperatorId,
+      },
+      { merge: true }
+    );
+    transaction.set(sessionLockRef, {
+      checkoutSessionId: cleanSessionId,
+      invoiceNo,
+      terminalId: effectiveTerminalId,
+      sessionCreatedAt: input.sessionCreatedAt,
+      createdAt: now,
+    });
 
     // ---------------------------------------------------------------------------------
     // STEP 9: UPDATE PRODUCTS (STOCK DECREMENT WITH lastSaleId LINKAGE)
@@ -1094,15 +1157,8 @@ export const processSaleTransaction = async (
     if (err?.message?.startsWith('CONCURRENCY_RETRY_CLAIMED:')) {
       retryAttempts--;
       if (retryAttempts <= 0) {
-        throw new DuplicateSaleError(
-          invoiceNo,
-          cleanSessionId,
-          `Invoice number contention limit reached. Please retry.`
-        );
+        throw new Error(`Invoice number contention limit reached. Please retry.`);
       }
-      activeSeqNum++;
-      invoiceNo = generateInvoiceNumber(cleanSessionId, effectiveTerminalId, effectiveInvoiceDate, activeSeqNum);
-      saleRef = doc(db, 'sales', invoiceNo);
       continue;
     }
     throw err;

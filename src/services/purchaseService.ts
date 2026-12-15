@@ -146,7 +146,7 @@ export const createPurchaseTransaction = async (
   const paidAmt = roundMoney(Number(input.paidAmount) || 0);
   const remainingBalance = roundMoney(Math.max(0, grandTotal - paidAmt));
 
-  const purchaseDoc: PurchaseDocument = {
+  let purchaseDoc: PurchaseDocument = {
     id: purchaseRef.id,
     purchaseInvoiceNo: cleanInvoiceNo,
     supplierId: input.supplierId,
@@ -212,7 +212,20 @@ export const createPurchaseTransaction = async (
     const summaryRef = doc(db!, 'settings', INVENTORY_SUMMARY_DOC_ID);
     const summarySnap = await transaction.get(summaryRef);
 
-    // 4. Writes: Create purchase doc
+    // 4. Writes: Create purchase doc (snapshot publisher/series/sku from authoritative catalog products)
+    const enrichedPurchaseItems = purchaseDoc.items.map((it, idx) => {
+      const pDoc = productSnapshots[idx]?.doc;
+      if (!pDoc) return it;
+      return {
+        ...it,
+        ...(pDoc.sku ? { sku: pDoc.sku } : {}),
+        ...(pDoc.publisherId ? { publisherId: pDoc.publisherId } : {}),
+        ...(pDoc.publisherName ? { publisherName: pDoc.publisherName } : {}),
+        ...(pDoc.seriesName ? { seriesName: pDoc.seriesName } : {}),
+        ...(pDoc.targetClass ? { targetClass: pDoc.targetClass } : {}),
+      };
+    });
+    purchaseDoc = { ...purchaseDoc, items: enrichedPurchaseItems };
     transaction.set(purchaseRef, purchaseDoc);
 
     // 5. Writes: Update each product, record FIFO stock batch, and log stock movements
@@ -352,6 +365,13 @@ export const createPurchaseTransaction = async (
     userId,
     userEmail
   );
+
+  try {
+    const { invalidatePublisherAnalyticsCache } = await import('./publisherAnalyticsService');
+    invalidatePublisherAnalyticsCache();
+  } catch {
+    // non-fatal cache clear
+  }
 
   return purchaseDoc;
 };
@@ -500,6 +520,13 @@ export const deletePurchaseTransaction = async (
     userId,
     userEmail
   );
+
+  try {
+    const { invalidatePublisherAnalyticsCache } = await import('./publisherAnalyticsService');
+    invalidatePublisherAnalyticsCache();
+  } catch {
+    // non-fatal cache clear
+  }
 
   return { success: true, deletedInvoiceNo };
 };
@@ -771,13 +798,27 @@ export const updatePurchaseTransaction = async (
       });
     }
 
-    // Update purchase document
+    // Update purchase document (preserve/refresh authoritative publisher/series/sku snapshots)
+    const enrichedEditItems = normalizedEditItems.map((it) => {
+      const pEntry = prodMap.get(it.productId);
+      const pDoc = pEntry && pEntry.snap.exists() ? (pEntry.snap.data() as ProductDocument) : undefined;
+      if (!pDoc) return it;
+      return {
+        ...it,
+        ...(pDoc.sku ? { sku: pDoc.sku } : {}),
+        ...(pDoc.publisherId ? { publisherId: pDoc.publisherId } : {}),
+        ...(pDoc.publisherName ? { publisherName: pDoc.publisherName } : {}),
+        ...(pDoc.seriesName ? { seriesName: pDoc.seriesName } : {}),
+        ...(pDoc.targetClass ? { targetClass: pDoc.targetClass } : {}),
+      };
+    });
+
     const updatedPurchase: PurchaseDocument = {
       id: purchaseRef.id,
       purchaseInvoiceNo: cleanInvoiceNo,
       supplierId: input.supplierId,
       supplierName: input.supplierName,
-      items: normalizedEditItems,
+      items: enrichedEditItems,
       subtotal: editSubtotal,
       discountAmount: editDiscountAmt,
       grandTotal: editGrandTotal,
@@ -803,6 +844,13 @@ export const updatePurchaseTransaction = async (
     userId,
     userEmail
   );
+
+  try {
+    const { invalidatePublisherAnalyticsCache } = await import('./publisherAnalyticsService');
+    invalidatePublisherAnalyticsCache();
+  } catch {
+    // non-fatal cache clear
+  }
 
   return finalPurchaseDoc!;
 };
