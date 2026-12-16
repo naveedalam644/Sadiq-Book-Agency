@@ -15,11 +15,14 @@ const formatPercentNumber = (value: number): string => {
  */
 export const shouldShowItemDiscountPercentage = (
   sale:
-    | Pick<SaleDocument, 'customerType' | 'subAccountId' | 'subAccountName'>
+    | Pick<SaleDocument, 'customerType' | 'subAccountId' | 'subAccountName' | 'showDiscountOnInvoice'>
     | null
     | undefined
 ): boolean => {
   if (!sale) return false;
+  if (typeof sale.showDiscountOnInvoice === 'boolean') {
+    return sale.showDiscountOnInvoice;
+  }
   if (sale.customerType === 'parchon') return false;
 
   const hasSubAccount = Boolean(

@@ -2,6 +2,7 @@ import React, { useState, useEffect } from 'react';
 import { Search, X, Users, Store, UserCheck, Phone, MapPin, Check } from 'lucide-react';
 import type { CustomerDocument, CustomerType } from '../../types/database';
 import { getActiveCustomersForDropdown } from '../../services/customerService';
+import { sortCustomersAlphabetically } from '../../utils/posImprovementsHelpers';
 
 export interface CustomerSelectModalProps {
   isOpen: boolean;
@@ -59,16 +60,18 @@ export const CustomerSelectModal: React.FC<CustomerSelectModalProps> = ({
 
   if (!isOpen) return null;
 
-  const filtered = customers.filter((c) => {
-    if (!searchTerm.trim()) return true;
-    const term = searchTerm.toLowerCase().trim();
-    return (
-      c.name.toLowerCase().includes(term) ||
-      (c.shopName && c.shopName.toLowerCase().includes(term)) ||
-      (c.phone && c.phone.includes(term)) ||
-      (c.city && c.city.toLowerCase().includes(term))
-    );
-  });
+  const filtered = sortCustomersAlphabetically(
+    customers.filter((c) => {
+      if (!searchTerm.trim()) return true;
+      const term = searchTerm.toLowerCase().trim();
+      return (
+        c.name.toLowerCase().includes(term) ||
+        (c.shopName && c.shopName.toLowerCase().includes(term)) ||
+        (c.phone && c.phone.includes(term)) ||
+        (c.city && c.city.toLowerCase().includes(term))
+      );
+    })
+  );
 
   return (
     <div className="fixed inset-0 z-50 overflow-y-auto bg-slate-900/60 backdrop-blur-sm flex items-center justify-center p-4">

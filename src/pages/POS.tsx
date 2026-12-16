@@ -26,6 +26,8 @@ import {
   X,
   ScanBarcode,
   Building2,
+  Eye,
+  EyeOff,
 } from 'lucide-react';
 import { Modal } from '../components/common/Modal';
 import { Input } from '../components/common/Input';
@@ -68,6 +70,10 @@ import {
   matchesSeriesHierarchy,
   matchesClassHierarchy,
 } from '../utils/purchaseFormHelpers';
+import {
+  sortSubAccountsAlphabetically,
+  buildCompactBookMetadataValues,
+} from '../utils/posImprovementsHelpers';
 import { useToast } from '../hooks/useToast';
 import type {
   CustomerDocument,
@@ -101,6 +107,14 @@ export const POS: React.FC = () => {
     stationerySubtotal,
     cartError,
     parkedCarts,
+    maxHeldBills,
+    showDiscountPercent,
+    paymentMethod,
+    cashTendered,
+    isManualCashTendered,
+    customDueDate,
+    globalDiscountMode,
+    globalDiscountValue,
     lockStatus,
     isReadOnly,
     canCheckout,
@@ -120,6 +134,13 @@ export const POS: React.FC = () => {
     setCustomer,
     selectedSubAccount,
     setSelectedSubAccount,
+    setShowDiscountPercent,
+    setPaymentMethod,
+    setCashTendered,
+    setIsManualCashTendered,
+    setCustomDueDate,
+    setGlobalDiscountMode,
+    setGlobalDiscountValue,
     setCustomDiscounts,
     notes,
     setNotes,
@@ -227,11 +248,11 @@ export const POS: React.FC = () => {
   const selectedNbSizeRef = useRef(selectedNbSize);
   selectedNbSizeRef.current = selectedNbSize;
 
-  // 3. Payment States
-  const [paymentMethod, setPaymentMethod] = useState<'cash' | 'bank_transfer' | 'credit'>('cash');
-  const [cashTendered, setCashTendered] = useState<string>('');
-  const [isManualCashTendered, setIsManualCashTendered] = useState(false);
-  const prevGrandTotalRef = useRef<number>(0);
+  // 3. Payment & Submission UI Refs
+  const prevGrandTotalRef = useRef<number>(grandTotal);
+  const skipNextDueDateResetRef = useRef<boolean>(false);
+  const skipNextCashSyncRef = useRef<boolean>(false);
+  const prevCustomerIdForDueDateRef = useRef<string | null>(customer?.id || null);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [submissionError, setSubmissionError] = useState<string | null>(null);
 
@@ -245,7 +266,6 @@ export const POS: React.FC = () => {
     attemptedAddition: number;
   } | null>(null);
   const [activeAdminOverride, setActiveAdminOverride] = useState<AdminCreditOverride | undefined>(undefined);
-  const [customDueDate, setCustomDueDate] = useState<string>('');
   const [mobileTab, setMobileTab] = useState<'catalog' | 'cart'>('catalog');
 
   // Sub-Account / Client Shop on-the-fly creation state
@@ -307,13 +327,28 @@ export const POS: React.FC = () => {
   }, [customerCreditDays]);
 
   useEffect(() => {
+    const currentId = customer?.id || null;
+    if (skipNextDueDateResetRef.current) {
+      skipNextDueDateResetRef.current = false;
+      prevCustomerIdForDueDateRef.current = currentId;
+      return;
+    }
+    if (prevCustomerIdForDueDateRef.current === currentId) {
+      return;
+    }
+    prevCustomerIdForDueDateRef.current = currentId;
+
     if (customer?.creditDays && customer.creditDays > 0) {
       const today = getBusinessTodayYMD();
       setCustomDueDate(calculateInvoiceDueDate(today, customer.creditDays) || '');
     } else {
       setCustomDueDate('');
     }
-  }, [customer?.id, customer?.creditDays]);
+  }, [customer?.id, customer?.creditDays, setCustomDueDate]);
+
+  const sortedSubAccounts = useMemo(() => {
+    return sortSubAccountsAlphabetically(customer?.subAccounts || []);
+  }, [customer?.subAccounts]);
 
   // Load active publishers on mount
   useEffect(() => {
@@ -794,8 +829,6 @@ export const POS: React.FC = () => {
   // ---------------------------------------------------------------------------------
   // OVERALL BILL DISCOUNT HANDLERS
   // ---------------------------------------------------------------------------------
-  const [globalDiscountMode, setGlobalDiscountMode] = useState<'percent' | 'fixed'>('percent');
-  const [globalDiscountValue, setGlobalDiscountValue] = useState<string>('');
 
   const handleGlobalDiscountChange = (val: string) => {
     setGlobalDiscountValue(val);
@@ -912,8 +945,15 @@ export const POS: React.FC = () => {
 
   // Park / Hold Cart Handlers
   const handleParkCart = () => {
+    if (parkedCarts.length >= maxHeldBills) {
+      toastError(
+        `Maximum ${maxHeldBills} bills can be held at a time (${parkedCarts.length}/${maxHeldBills}). Please resume or discard an existing held bill first.`
+      );
+      return;
+    }
     const res = parkCurrentCart();
     if (res.success) {
+      prevGrandTotalRef.current = 0;
       toastSuccess('Bill held in tab! Started a clean bill for next customer.');
     } else {
       toastError(res.error || 'Could not hold bill.');
@@ -921,10 +961,16 @@ export const POS: React.FC = () => {
   };
 
   const handleRestoreParked = (id: string) => {
+    skipNextDueDateResetRef.current = true;
+    skipNextCashSyncRef.current = true;
     const res = restoreParkedCart(id);
     if (res.success) {
+      prevGrandTotalRef.current = res.restoredGrandTotal ?? 0;
+      setActiveAdminOverride(undefined);
       toastSuccess('Held bill restored to active register.');
     } else {
+      skipNextDueDateResetRef.current = false;
+      skipNextCashSyncRef.current = false;
       toastError(res.error || 'Could not restore bill.');
     }
   };
@@ -939,6 +985,11 @@ export const POS: React.FC = () => {
   useEffect(() => {
     const prevTotal = prevGrandTotalRef.current;
     prevGrandTotalRef.current = grandTotal;
+
+    if (skipNextCashSyncRef.current) {
+      skipNextCashSyncRef.current = false;
+      return;
+    }
 
     if (paymentMethod === 'cash') {
       if (grandTotal <= 0) {
@@ -1418,14 +1469,7 @@ export const POS: React.FC = () => {
               searchResults.map((product) => {
                 const isOutOfStock = (product.currentStock || 0) <= 0;
                 const inCart = items.find((i) => i.productId === product.id);
-                const mrpVal = Number(product.retailPrice || product.originalPrice) || 0;
-                const pubDiscRaw =
-                  typeof product.publisherDiscountPercent === 'number'
-                    ? product.publisherDiscountPercent
-                    : mrpVal > 0 && typeof product.costPrice === 'number' && product.costPrice >= 0
-                    ? Math.max(0, Math.round(((mrpVal - product.costPrice) / mrpVal) * 10000) / 100)
-                    : 0;
-                const pubDiscLabel = `${Number(pubDiscRaw.toFixed(2))}%`;
+                const meta = buildCompactBookMetadataValues(product);
 
                 return (
                   <div
@@ -1439,40 +1483,25 @@ export const POS: React.FC = () => {
                         </span>
                       </div>
 
-                      <div className="flex flex-wrap items-center gap-2 sm:gap-3 text-xs text-slate-500">
-                        <span>
-                          Publisher: <span className="font-medium text-slate-800">{product.publisherName || 'Unknown'}</span>
-                        </span>
+                      <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-slate-500 font-normal">
+                        <span className="text-slate-700">{meta.publisher}</span>
                         <span>•</span>
-                        <span>
-                          Series:{' '}
-                          {product.seriesName ? (
-                            <span className="font-medium text-indigo-700 bg-indigo-50 px-1.5 py-0.5 rounded">
-                              {product.seriesName}
-                            </span>
-                          ) : (
-                            <span className="text-slate-600">—</span>
-                          )}
-                        </span>
+                        <span className="text-slate-700">{meta.series}</span>
                         <span>•</span>
-                        <span className="font-bold text-blue-900 bg-blue-100 border border-blue-200 px-1.5 py-0.5 rounded text-[11px]">
-                          Class: {product.targetClass || product.className || '—'}
-                        </span>
+                        <span className="text-slate-700">{meta.classLabel}</span>
                         <span>•</span>
-                        <span className="font-semibold text-amber-800 bg-amber-50 border border-amber-200 px-1.5 py-0.5 rounded text-[11px]">
-                          Pub. Disc: {pubDiscLabel}
-                        </span>
+                        <span className="text-slate-700">{meta.discountLabel}</span>
                         <span>•</span>
                         <span
-                          className={`font-semibold ${
+                          className={
                             isOutOfStock
                               ? 'text-red-600'
                               : (product.currentStock || 0) <= (product.lowStockThreshold || 5)
                               ? 'text-amber-600'
                               : 'text-emerald-700'
-                          }`}
+                          }
                         >
-                          Stock: {product.currentStock || 0} {product.unit || 'pcs'}
+                          {meta.stockLabel}
                         </span>
                       </div>
                     </div>
@@ -1481,8 +1510,8 @@ export const POS: React.FC = () => {
                       <div className="text-right">
                         {product.classification === 'book' ? (
                           <>
-                            <div className="text-sm font-black text-slate-900">
-                              PKR {customerType === 'wholesaler' ? product.wholesalePrice : product.retailPrice}
+                            <div className="text-sm font-normal text-slate-900">
+                              {customerType === 'wholesaler' ? product.wholesalePrice : product.retailPrice}
                             </div>
                             <div className="text-[10px] text-slate-400">
                               {customerType === 'wholesaler' ? 'Wholesale Price' : 'Retail Price'}
@@ -1490,14 +1519,14 @@ export const POS: React.FC = () => {
                           </>
                         ) : (
                           <>
-                            <div className="text-sm font-black text-amber-900">
+                            <div className="text-sm font-normal text-amber-900">
                               {product.retailPrice
-                                ? `PKR ${product.retailPrice}`
+                                ? product.retailPrice
                                 : product.lastSoldPrice
-                                ? `PKR ${product.lastSoldPrice}`
+                                ? product.lastSoldPrice
                                 : 'Set at POS'}
                             </div>
-                            <div className="text-[10px] text-slate-500 font-medium">
+                            <div className="text-[10px] text-slate-500 font-normal">
                               {product.retailPrice ? 'Default Sale Rate' : product.lastSoldPrice ? 'Last POS Rate' : 'Open Selling Rate'}
                             </div>
                           </>
@@ -1653,11 +1682,19 @@ export const POS: React.FC = () => {
               type="button"
               onClick={handleParkCart}
               disabled={items.length === 0 || isReadOnly}
-              className="px-2 py-0.5 rounded-md bg-emerald-600 hover:bg-emerald-500 disabled:opacity-40 disabled:hover:bg-emerald-600 text-white font-bold text-[10.5px] flex items-center gap-1 transition shrink-0 cursor-pointer shadow-2xs"
-              title="Hold this customer's bill to serve another customer on a new bill"
+              className={`px-2 py-0.5 rounded-md font-bold text-[10.5px] flex items-center gap-1 transition shrink-0 cursor-pointer shadow-2xs ${
+                parkedCarts.length >= maxHeldBills
+                  ? 'bg-amber-600 hover:bg-amber-500 text-white'
+                  : 'bg-emerald-600 hover:bg-emerald-500 text-white'
+              } disabled:opacity-40`}
+              title={
+                parkedCarts.length >= maxHeldBills
+                  ? `Maximum ${maxHeldBills} bills held (${parkedCarts.length}/${maxHeldBills}). Resume or discard a held bill first.`
+                  : `Hold this customer's bill to serve another customer (${parkedCarts.length}/${maxHeldBills} held)`
+              }
             >
               <PauseCircle className="w-3 h-3" />
-              <span>+ Hold Bill</span>
+              <span>+ Hold Bill ({parkedCarts.length}/{maxHeldBills})</span>
             </button>
           </div>
 
@@ -1722,7 +1759,7 @@ export const POS: React.FC = () => {
                   className="text-[10.5px] font-semibold bg-white border border-blue-300 rounded px-1.5 py-0.5 text-slate-800 focus:outline-none focus:ring-1 focus:ring-blue-600 flex-1 max-w-[200px] truncate"
                 >
                   <option value="">Direct (Main Shop / Self)</option>
-                  {customer.subAccounts?.map((sub) => (
+                  {sortedSubAccounts.map((sub) => (
                     <option key={sub.id} value={sub.id}>
                       {sub.name} {sub.city ? `(${sub.city})` : ''}
                     </option>
@@ -2134,11 +2171,47 @@ export const POS: React.FC = () => {
                 </div>
               )}
 
-              <div className="flex justify-between items-baseline pt-0.5 border-t border-slate-200">
-                <span className="text-xs font-black text-slate-800 uppercase tracking-tight">GRAND TOTAL:</span>
-                <span className="text-base font-black text-[#071F49] font-mono">
-                  PKR {grandTotal.toFixed(2)}
-                </span>
+              <div className="flex justify-between items-center pt-0.5 border-t border-slate-200 gap-2 flex-wrap">
+                <div className="flex items-center gap-1.5">
+                  <span className="text-[10px] font-bold text-slate-600">Invoice Disc%:</span>
+                  <div className="inline-flex bg-slate-200/80 p-0.5 rounded border border-slate-300 text-[10px]">
+                    <button
+                      type="button"
+                      onClick={() => setShowDiscountPercent(true)}
+                      disabled={isReadOnly}
+                      title="Show Discount Percentage (Disc%) on the generated/printed invoice"
+                      className={`px-1.5 py-0.5 rounded flex items-center gap-1 font-semibold transition-colors cursor-pointer disabled:opacity-50 ${
+                        showDiscountPercent
+                          ? 'bg-[#071F49] text-[#F5B51B] shadow-2xs'
+                          : 'text-slate-600 hover:text-slate-900'
+                      }`}
+                    >
+                      <Eye className="w-2.5 h-2.5" />
+                      <span>Show Disc%</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setShowDiscountPercent(false)}
+                      disabled={isReadOnly}
+                      title="Hide Discount Percentage (Disc%) from the generated/printed invoice (calculations stay unchanged)"
+                      className={`px-1.5 py-0.5 rounded flex items-center gap-1 font-semibold transition-colors cursor-pointer disabled:opacity-50 ${
+                        !showDiscountPercent
+                          ? 'bg-[#071F49] text-white shadow-2xs'
+                          : 'text-slate-600 hover:text-slate-900'
+                      }`}
+                    >
+                      <EyeOff className="w-2.5 h-2.5" />
+                      <span>Hide Disc%</span>
+                    </button>
+                  </div>
+                </div>
+
+                <div className="flex items-baseline gap-1.5 ml-auto">
+                  <span className="text-xs font-black text-slate-800 uppercase tracking-tight">GRAND TOTAL:</span>
+                  <span className="text-base font-black text-[#071F49] font-mono">
+                    PKR {grandTotal.toFixed(2)}
+                  </span>
+                </div>
               </div>
             </div>
 

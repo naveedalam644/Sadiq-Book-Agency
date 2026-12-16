@@ -313,6 +313,7 @@ export interface ProcessSaleInput {
   cashTendered: number; // Physical cash received
   paymentMethod: 'cash' | 'bank_transfer' | 'credit';
   creditLimitOverride?: AdminCreditOverride;
+  showDiscountOnInvoice?: boolean;
   notes?: string;
   saleDate?: string;
   customDueDate?: string;
@@ -1024,6 +1025,9 @@ export const processSaleTransaction = async (
       dueDate: calculatedDueDate,
       creditDaysSnapshot: effectiveCreditDaysSnapshot,
       dueDateOverride: initialDueDateOverride || undefined,
+      ...(typeof input.showDiscountOnInvoice === 'boolean'
+        ? { showDiscountOnInvoice: input.showDiscountOnInvoice }
+        : {}),
       notes: input.notes?.trim() || '',
       createdAt: now,
       updatedAt: now,

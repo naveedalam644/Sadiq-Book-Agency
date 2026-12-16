@@ -398,6 +398,7 @@ export interface SaleDocument {
   dueDate?: string; // Due date in YYYY-MM-DD format
   creditDaysSnapshot?: number; // Snapshot of customer's credit term days at sale creation
   dueDateOverride?: InvoiceDueDateOverride; // Admin manual override record
+  showDiscountOnInvoice?: boolean; // POS Show/Hide Disc% invoice display toggle snapshot
   notes?: string;
   returnStatus?: 'full' | 'partial';
   totalReturnedAmount?: number;

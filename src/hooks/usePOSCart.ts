@@ -7,6 +7,13 @@ import type {
   CustomerSubAccount,
   ItemClassification,
 } from '../types/database';
+import {
+  MAX_HELD_BILLS,
+  parkBillInHeldList,
+  restoreBillFromHeldList,
+  discardBillFromHeldList,
+  type HeldBillSnapshot,
+} from '../utils/posImprovementsHelpers';
 import { resolveEffectivePrice } from '../services/discountService';
 import { getBusinessTodayYMD } from '../utils/formatters';
 import {
@@ -61,25 +68,24 @@ export interface POSCartItem {
     | 'manual_override';
 }
 
-export interface ParkedCart {
-  id: string;
-  label: string;
-  parkedAt: string;
-  session: CheckoutSession;
-  customerType: CustomerType;
-  customer: CustomerDocument | null;
+export interface ParkedCart extends Omit<HeldBillSnapshot, 'items'> {
   items: POSCartItem[];
-  notes?: string;
-  totalAmount: number;
-  itemCount: number;
 }
 
 export interface PersistentCartState {
   session: CheckoutSession;
   customerType: CustomerType;
   customer: CustomerDocument | null;
+  selectedSubAccount?: CustomerSubAccount | null;
   items: POSCartItem[];
   notes?: string;
+  showDiscountPercent?: boolean;
+  paymentMethod?: 'cash' | 'bank_transfer' | 'credit';
+  cashTendered?: string;
+  isManualCashTendered?: boolean;
+  customDueDate?: string;
+  globalDiscountMode?: 'percent' | 'fixed';
+  globalDiscountValue?: string;
   lastUpdated: number;
 }
 
@@ -135,10 +141,28 @@ export const usePOSCart = (options: UsePOSCartOptions = {}) => {
 
   const [customerType, setCustomerTypeState] = useState<CustomerType>('parchon');
   const [customer, setCustomerState] = useState<CustomerDocument | null>(null);
-  const [selectedSubAccount, setSelectedSubAccount] = useState<CustomerSubAccount | null>(null);
+  const [selectedSubAccount, setSelectedSubAccountState] = useState<CustomerSubAccount | null>(null);
   const [items, setItems] = useState<POSCartItem[]>([]);
   const [notes, setNotesState] = useState<string>('');
+  const [showDiscountPercent, setShowDiscountPercentState] = useState<boolean>(false);
+  const [paymentMethod, setPaymentMethodState] = useState<'cash' | 'bank_transfer' | 'credit'>('cash');
+  const [cashTendered, setCashTenderedState] = useState<string>('');
+  const [isManualCashTendered, setIsManualCashTenderedState] = useState<boolean>(false);
+  const [customDueDate, setCustomDueDateState] = useState<string>('');
+  const [globalDiscountMode, setGlobalDiscountModeState] = useState<'percent' | 'fixed'>('percent');
+  const [globalDiscountValue, setGlobalDiscountValueState] = useState<string>('');
   const [cartError, setCartError] = useState<string | null>(null);
+
+  const activeExtrasRef = useRef({
+    selectedSubAccount: null as CustomerSubAccount | null,
+    showDiscountPercent: false,
+    paymentMethod: 'cash' as 'cash' | 'bank_transfer' | 'credit',
+    cashTendered: '',
+    isManualCashTendered: false,
+    customDueDate: '',
+    globalDiscountMode: 'percent' as 'percent' | 'fixed',
+    globalDiscountValue: '',
+  });
 
   // Parked / Held Carts State (Multi-Bill counter tabs)
   const parkedStorageKey = useMemo(() => getParkedCartsStorageKey(cleanTerm), [cleanTerm]);
@@ -340,10 +364,42 @@ export const usePOSCart = (options: UsePOSCartOptions = {}) => {
             const freshSession = createCheckoutSession(cleanTerm, store || undefined);
             setSession(freshSession);
           }
-          setCustomerTypeState(parsed.customerType || 'parchon');
+          const restoredType = parsed.customerType || 'parchon';
+          const restoredSub = parsed.selectedSubAccount || null;
+          const restoredShowDisc =
+            typeof parsed.showDiscountPercent === 'boolean'
+              ? parsed.showDiscountPercent
+              : restoredType === 'wholesaler' || Boolean(restoredSub);
+          const restoredPayMethod = parsed.paymentMethod || 'cash';
+          const restoredCash = parsed.cashTendered ?? '';
+          const restoredManualCash = Boolean(parsed.isManualCashTendered);
+          const restoredDueDate = parsed.customDueDate || '';
+          const restoredDiscMode = parsed.globalDiscountMode || 'percent';
+          const restoredDiscVal = parsed.globalDiscountValue || '';
+
+          activeExtrasRef.current = {
+            selectedSubAccount: restoredSub,
+            showDiscountPercent: restoredShowDisc,
+            paymentMethod: restoredPayMethod,
+            cashTendered: restoredCash,
+            isManualCashTendered: restoredManualCash,
+            customDueDate: restoredDueDate,
+            globalDiscountMode: restoredDiscMode,
+            globalDiscountValue: restoredDiscVal,
+          };
+
+          setCustomerTypeState(restoredType);
           setCustomerState(parsed.customer || null);
+          setSelectedSubAccountState(restoredSub);
           setItems(Array.isArray(parsed.items) ? parsed.items : []);
           setNotesState(parsed.notes || '');
+          setShowDiscountPercentState(restoredShowDisc);
+          setPaymentMethodState(restoredPayMethod);
+          setCashTenderedState(restoredCash);
+          setIsManualCashTenderedState(restoredManualCash);
+          setCustomDueDateState(restoredDueDate);
+          setGlobalDiscountModeState(restoredDiscMode);
+          setGlobalDiscountValueState(restoredDiscVal);
         } else {
           console.warn(`Ignoring stored cart: terminal mismatch or invalid session data for terminal ${cleanTerm}`);
         }
@@ -365,12 +421,21 @@ export const usePOSCart = (options: UsePOSCartOptions = {}) => {
   ) => {
     if (!store) return;
     try {
+      const extras = activeExtrasRef.current;
       const stateToSave: PersistentCartState = {
         session: currentSession,
         customerType: currentType,
         customer: currentCustomer,
+        selectedSubAccount: extras.selectedSubAccount,
         items: currentItems,
         notes: currentNotes,
+        showDiscountPercent: extras.showDiscountPercent,
+        paymentMethod: extras.paymentMethod,
+        cashTendered: extras.cashTendered,
+        isManualCashTendered: extras.isManualCashTendered,
+        customDueDate: extras.customDueDate,
+        globalDiscountMode: extras.globalDiscountMode,
+        globalDiscountValue: extras.globalDiscountValue,
         lastUpdated: Date.now(),
       };
       store.setItem(cartStorageKey, JSON.stringify(stateToSave));
@@ -393,11 +458,43 @@ export const usePOSCart = (options: UsePOSCartOptions = {}) => {
             parsed.session.terminalId &&
             parsed.session.terminalId.toUpperCase() === cleanTerm
           ) {
+            const sType = parsed.customerType || 'parchon';
+            const sSub = parsed.selectedSubAccount || null;
+            const sShowDisc =
+              typeof parsed.showDiscountPercent === 'boolean'
+                ? parsed.showDiscountPercent
+                : sType === 'wholesaler' || Boolean(sSub);
+            const sPay = parsed.paymentMethod || 'cash';
+            const sCash = parsed.cashTendered ?? '';
+            const sManualCash = Boolean(parsed.isManualCashTendered);
+            const sDue = parsed.customDueDate || '';
+            const sMode = parsed.globalDiscountMode || 'percent';
+            const sVal = parsed.globalDiscountValue || '';
+
+            activeExtrasRef.current = {
+              selectedSubAccount: sSub,
+              showDiscountPercent: sShowDisc,
+              paymentMethod: sPay,
+              cashTendered: sCash,
+              isManualCashTendered: sManualCash,
+              customDueDate: sDue,
+              globalDiscountMode: sMode,
+              globalDiscountValue: sVal,
+            };
+
             setSession(parsed.session);
-            setCustomerTypeState(parsed.customerType || 'parchon');
+            setCustomerTypeState(sType);
             setCustomerState(parsed.customer || null);
+            setSelectedSubAccountState(sSub);
             setItems(Array.isArray(parsed.items) ? parsed.items : []);
             setNotesState(parsed.notes || '');
+            setShowDiscountPercentState(sShowDisc);
+            setPaymentMethodState(sPay);
+            setCashTenderedState(sCash);
+            setIsManualCashTenderedState(sManualCash);
+            setCustomDueDateState(sDue);
+            setGlobalDiscountModeState(sMode);
+            setGlobalDiscountValueState(sVal);
           }
         } catch {
           // Ignore parse errors from concurrent writes
@@ -1078,101 +1175,141 @@ export const usePOSCart = (options: UsePOSCartOptions = {}) => {
     if (lockStatus !== 'owner') {
       return { success: false, error: 'Register is in read-only mode.' };
     }
-    if (items.length === 0) {
-      return { success: false, error: 'Cart is empty. Add items before holding bill.' };
+
+    const extras = activeExtrasRef.current;
+    const res = parkBillInHeldList(
+      parkedCarts,
+      {
+        session,
+        customerType,
+        customer,
+        selectedSubAccount: extras.selectedSubAccount,
+        items,
+        notes,
+        showDiscountPercent: extras.showDiscountPercent,
+        paymentMethod: extras.paymentMethod,
+        cashTendered: extras.cashTendered,
+        isManualCashTendered: extras.isManualCashTendered,
+        customDueDate: extras.customDueDate,
+        globalDiscountMode: extras.globalDiscountMode,
+        globalDiscountValue: extras.globalDiscountValue,
+      },
+      customLabel
+    );
+
+    if (!res.success || !res.updatedHeldBills) {
+      return { success: false, error: res.error || 'Could not hold bill.' };
     }
 
-    const parkedId = `PARK_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`;
-    const billNum = parkedCarts.length + 1;
-    const custLabel = customer ? (customer.shopName || customer.name) : 'Counter Cash';
-    const totalPcs = items.reduce((sum, i) => sum + i.quantity, 0);
-    const defaultLabel = customLabel || `Hold #${billNum} (${custLabel} • ${totalPcs} pcs)`;
+    setParkedCarts(res.updatedHeldBills as ParkedCart[]);
+    saveParkedCartsToStorage(res.updatedHeldBills as ParkedCart[]);
 
-    const newParked: ParkedCart = {
-      id: parkedId,
-      label: defaultLabel,
-      parkedAt: new Date().toISOString(),
-      session,
-      customerType,
-      customer,
-      items: [...items],
-      notes,
-      totalAmount: roundMoney(items.reduce((s, i) => s + i.lineTotal, 0)),
-      itemCount: totalPcs,
+    // Initialize clean empty cart for next customer without carrying over previous customer's payment/invoice settings
+    const newSession = createCheckoutSession(cleanTerm, store || undefined);
+    activeExtrasRef.current = {
+      selectedSubAccount: null,
+      showDiscountPercent: false,
+      paymentMethod: 'cash',
+      cashTendered: '',
+      isManualCashTendered: false,
+      customDueDate: '',
+      globalDiscountMode: 'percent',
+      globalDiscountValue: '',
     };
-
-    const updatedParked = [...parkedCarts, newParked];
-    setParkedCarts(updatedParked);
-    saveParkedCartsToStorage(updatedParked);
-
-    // Initialize fresh empty cart for next customer
-    const newSession = createCheckoutSession(cleanTerm);
     setSession(newSession);
     setCustomerTypeState('parchon');
     setCustomerState(null);
+    setSelectedSubAccountState(null);
     setItems([]);
     setNotesState('');
+    setShowDiscountPercentState(false);
+    setPaymentMethodState('cash');
+    setCashTenderedState('');
+    setIsManualCashTenderedState(false);
+    setCustomDueDateState('');
+    setGlobalDiscountModeState('percent');
+    setGlobalDiscountValueState('');
     saveCartToStorage(newSession, 'parchon', null, [], '');
 
-    return { success: true, parkedId };
-  }, [lockStatus, items, parkedCarts, customer, session, customerType, notes, saveParkedCartsToStorage, cleanTerm, saveCartToStorage]);
+    return { success: true, parkedId: res.parkedId };
+  }, [lockStatus, items, parkedCarts, customer, session, customerType, notes, saveParkedCartsToStorage, cleanTerm, store, saveCartToStorage]);
 
-  const restoreParkedCart = useCallback((parkedId: string): { success: boolean; error?: string } => {
+  const restoreParkedCart = useCallback((parkedId: string): { success: boolean; restoredDueDate?: string; restoredCashTendered?: string; restoredGrandTotal?: number; error?: string } => {
     if (lockStatus !== 'owner') {
       return { success: false, error: 'Register is in read-only mode.' };
     }
 
-    const index = parkedCarts.findIndex((p) => p.id === parkedId);
-    if (index < 0) {
-      return { success: false, error: 'Held bill not found.' };
+    const extras = activeExtrasRef.current;
+    const res = restoreBillFromHeldList(parkedCarts, parkedId, {
+      session,
+      customerType,
+      customer,
+      selectedSubAccount: extras.selectedSubAccount,
+      items,
+      notes,
+      showDiscountPercent: extras.showDiscountPercent,
+      paymentMethod: extras.paymentMethod,
+      cashTendered: extras.cashTendered,
+      isManualCashTendered: extras.isManualCashTendered,
+      customDueDate: extras.customDueDate,
+      globalDiscountMode: extras.globalDiscountMode,
+      globalDiscountValue: extras.globalDiscountValue,
+    });
+
+    if (!res.success || !res.restored || !res.updatedHeldBills) {
+      return { success: false, error: res.error || 'Could not restore held bill.' };
     }
 
-    const targetParked = parkedCarts[index];
-    const remainingParked = parkedCarts.filter((p) => p.id !== parkedId);
+    const restored = res.restored;
+    const restoredItems = restored.items as POSCartItem[];
 
-    // If current active cart has items, hold it as a parked bill so work is never lost!
-    if (items.length > 0) {
-      const activeParkedId = `PARK_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`;
-      const billNum = remainingParked.length + 1;
-      const custLabel = customer ? (customer.shopName || customer.name) : 'Counter Cash';
-      const totalPcs = items.reduce((sum, i) => sum + i.quantity, 0);
-      const activeParked: ParkedCart = {
-        id: activeParkedId,
-        label: `Hold #${billNum} (${custLabel} • ${totalPcs} pcs)`,
-        parkedAt: new Date().toISOString(),
-        session,
-        customerType,
-        customer,
-        items: [...items],
-        notes,
-        totalAmount: roundMoney(items.reduce((s, i) => s + i.lineTotal, 0)),
-        itemCount: totalPcs,
-      };
-      remainingParked.unshift(activeParked);
-    }
+    setParkedCarts(res.updatedHeldBills as ParkedCart[]);
+    saveParkedCartsToStorage(res.updatedHeldBills as ParkedCart[]);
 
-    setParkedCarts(remainingParked);
-    saveParkedCartsToStorage(remainingParked);
+    activeExtrasRef.current = {
+      selectedSubAccount: restored.selectedSubAccount,
+      showDiscountPercent: restored.showDiscountPercent,
+      paymentMethod: restored.paymentMethod,
+      cashTendered: restored.cashTendered,
+      isManualCashTendered: restored.isManualCashTendered,
+      customDueDate: restored.customDueDate,
+      globalDiscountMode: restored.globalDiscountMode,
+      globalDiscountValue: restored.globalDiscountValue,
+    };
 
-    // Restore target parked cart into active register
-    setSession(targetParked.session);
-    setCustomerTypeState(targetParked.customerType);
-    setCustomerState(targetParked.customer);
-    setItems(targetParked.items);
-    setNotesState(targetParked.notes || '');
+    // Restore target held bill into active register
+    setSession(restored.session);
+    setCustomerTypeState(restored.customerType);
+    setCustomerState(restored.customer);
+    setSelectedSubAccountState(restored.selectedSubAccount);
+    setItems(restoredItems);
+    setNotesState(restored.notes || '');
+    setShowDiscountPercentState(restored.showDiscountPercent);
+    setPaymentMethodState(restored.paymentMethod);
+    setCashTenderedState(restored.cashTendered);
+    setIsManualCashTenderedState(restored.isManualCashTendered);
+    setCustomDueDateState(restored.customDueDate);
+    setGlobalDiscountModeState(restored.globalDiscountMode);
+    setGlobalDiscountValueState(restored.globalDiscountValue);
     saveCartToStorage(
-      targetParked.session,
-      targetParked.customerType,
-      targetParked.customer,
-      targetParked.items,
-      targetParked.notes || ''
+      restored.session,
+      restored.customerType,
+      restored.customer,
+      restoredItems,
+      restored.notes || ''
     );
 
-    return { success: true };
+    const restoredGrandTotal = roundMoney(restoredItems.reduce((s, i) => s + i.lineTotal, 0));
+    return {
+      success: true,
+      restoredDueDate: restored.customDueDate,
+      restoredCashTendered: restored.cashTendered,
+      restoredGrandTotal,
+    };
   }, [lockStatus, parkedCarts, items, customer, session, customerType, notes, saveParkedCartsToStorage, saveCartToStorage]);
 
   const discardParkedCart = useCallback((parkedId: string) => {
-    const updated = parkedCarts.filter((p) => p.id !== parkedId);
+    const updated = discardBillFromHeldList(parkedCarts, parkedId) as ParkedCart[];
     setParkedCarts(updated);
     saveParkedCartsToStorage(updated);
   }, [parkedCarts, saveParkedCartsToStorage]);
@@ -1214,8 +1351,15 @@ export const usePOSCart = (options: UsePOSCartOptions = {}) => {
     setCartError(null);
 
     const resolvedType = targetType || (newCustomer ? newCustomer.type : 'parchon');
+    const defaultShowDisc = resolvedType === 'wholesaler';
+    activeExtrasRef.current = {
+      ...activeExtrasRef.current,
+      selectedSubAccount: null,
+      showDiscountPercent: defaultShowDisc,
+    };
     setCustomerState(newCustomer);
-    setSelectedSubAccount(null);
+    setSelectedSubAccountState(null);
+    setShowDiscountPercentState(defaultShowDisc);
     setCustomerTypeState(resolvedType);
 
     // Recalculate all existing cart items against new customer hierarchy
@@ -1239,6 +1383,62 @@ export const usePOSCart = (options: UsePOSCartOptions = {}) => {
     saveCartToStorage(session, customerType, customer, recalculated, notes);
   }, [lockStatus, items, customer, customerType, recalculateAllCartItems, session, notes, saveCartToStorage]);
 
+  const setSelectedSubAccount = useCallback((sub: CustomerSubAccount | null): void => {
+    if (lockStatus !== 'owner') return;
+    activeExtrasRef.current = { ...activeExtrasRef.current, selectedSubAccount: sub };
+    setSelectedSubAccountState(sub);
+    saveCartToStorage(session, customerType, customer, items, notes);
+  }, [lockStatus, session, customerType, customer, items, notes, saveCartToStorage]);
+
+  const setShowDiscountPercent = useCallback((show: boolean): void => {
+    if (lockStatus !== 'owner') return;
+    activeExtrasRef.current = { ...activeExtrasRef.current, showDiscountPercent: show };
+    setShowDiscountPercentState(show);
+    saveCartToStorage(session, customerType, customer, items, notes);
+  }, [lockStatus, session, customerType, customer, items, notes, saveCartToStorage]);
+
+  const setPaymentMethod = useCallback((method: 'cash' | 'bank_transfer' | 'credit'): void => {
+    if (lockStatus !== 'owner') return;
+    activeExtrasRef.current = { ...activeExtrasRef.current, paymentMethod: method };
+    setPaymentMethodState(method);
+    saveCartToStorage(session, customerType, customer, items, notes);
+  }, [lockStatus, session, customerType, customer, items, notes, saveCartToStorage]);
+
+  const setCashTendered = useCallback((val: string): void => {
+    if (lockStatus !== 'owner') return;
+    activeExtrasRef.current = { ...activeExtrasRef.current, cashTendered: val };
+    setCashTenderedState(val);
+    saveCartToStorage(session, customerType, customer, items, notes);
+  }, [lockStatus, session, customerType, customer, items, notes, saveCartToStorage]);
+
+  const setIsManualCashTendered = useCallback((manual: boolean): void => {
+    if (lockStatus !== 'owner') return;
+    activeExtrasRef.current = { ...activeExtrasRef.current, isManualCashTendered: manual };
+    setIsManualCashTenderedState(manual);
+    saveCartToStorage(session, customerType, customer, items, notes);
+  }, [lockStatus, session, customerType, customer, items, notes, saveCartToStorage]);
+
+  const setCustomDueDate = useCallback((dueDate: string): void => {
+    if (lockStatus !== 'owner') return;
+    activeExtrasRef.current = { ...activeExtrasRef.current, customDueDate: dueDate };
+    setCustomDueDateState(dueDate);
+    saveCartToStorage(session, customerType, customer, items, notes);
+  }, [lockStatus, session, customerType, customer, items, notes, saveCartToStorage]);
+
+  const setGlobalDiscountMode = useCallback((mode: 'percent' | 'fixed'): void => {
+    if (lockStatus !== 'owner') return;
+    activeExtrasRef.current = { ...activeExtrasRef.current, globalDiscountMode: mode };
+    setGlobalDiscountModeState(mode);
+    saveCartToStorage(session, customerType, customer, items, notes);
+  }, [lockStatus, session, customerType, customer, items, notes, saveCartToStorage]);
+
+  const setGlobalDiscountValue = useCallback((val: string): void => {
+    if (lockStatus !== 'owner') return;
+    activeExtrasRef.current = { ...activeExtrasRef.current, globalDiscountValue: val };
+    setGlobalDiscountValueState(val);
+    saveCartToStorage(session, customerType, customer, items, notes);
+  }, [lockStatus, session, customerType, customer, items, notes, saveCartToStorage]);
+
   const setNotes = useCallback((newNotes: string): void => {
     if (lockStatus !== 'owner') return;
     setNotesState(newNotes);
@@ -1257,16 +1457,34 @@ export const usePOSCart = (options: UsePOSCartOptions = {}) => {
       store.removeItem(cartStorageKey);
     }
 
-    // 3. Reset in-memory cart state
+    // 3. Reset in-memory cart state cleanly
+    const defaultShowDisc = customerType === 'wholesaler';
+    activeExtrasRef.current = {
+      selectedSubAccount: null,
+      showDiscountPercent: defaultShowDisc,
+      paymentMethod: 'cash',
+      cashTendered: '',
+      isManualCashTendered: false,
+      customDueDate: '',
+      globalDiscountMode: 'percent',
+      globalDiscountValue: '',
+    };
     setItems([]);
-    setSelectedSubAccount(null);
+    setSelectedSubAccountState(null);
     setNotesState('');
+    setShowDiscountPercentState(defaultShowDisc);
+    setPaymentMethodState('cash');
+    setCashTenderedState('');
+    setIsManualCashTenderedState(false);
+    setCustomDueDateState('');
+    setGlobalDiscountModeState('percent');
+    setGlobalDiscountValueState('');
     setCartError(null);
 
     // 4. Generate fresh session for the next transaction on this terminal
     const newSession = getOrCreateCheckoutSession(cleanTerm, store || undefined);
     setSession(newSession);
-  }, [cleanTerm, cartStorageKey, store]);
+  }, [cleanTerm, cartStorageKey, store, customerType]);
 
   // ---------------------------------------------------------------------------------
   // 10. PAYLOAD PREPARATION FOR saleService.processSaleTransaction
@@ -1331,9 +1549,10 @@ export const usePOSCart = (options: UsePOSCartOptions = {}) => {
       cashTendered: roundMoney(cashTendered),
       paymentMethod,
       customDueDate: customDueDate?.trim() || undefined,
+      showDiscountOnInvoice: showDiscountPercent,
       notes: notes.trim() || undefined,
     };
-  }, [items, lockStatus, session, customerType, customer, selectedSubAccount, notes, cleanTerm, store]);
+  }, [items, lockStatus, session, customerType, customer, selectedSubAccount, showDiscountPercent, notes, cleanTerm, store]);
 
   const withSubmissionGuard = useCallback(async <T>(action: () => Promise<T>): Promise<T> => {
     if (isSubmittingRef.current) {
@@ -1364,6 +1583,14 @@ export const usePOSCart = (options: UsePOSCartOptions = {}) => {
     booksEligibleDiscountBase,
     cartError,
     parkedCarts,
+    maxHeldBills: MAX_HELD_BILLS,
+    showDiscountPercent,
+    paymentMethod,
+    cashTendered,
+    isManualCashTendered,
+    customDueDate,
+    globalDiscountMode,
+    globalDiscountValue,
     lockStatus,
     lockError,
     isReadOnly: lockStatus !== 'owner',
@@ -1385,6 +1612,13 @@ export const usePOSCart = (options: UsePOSCartOptions = {}) => {
     clearCart,
     setCustomer,
     setSelectedSubAccount,
+    setShowDiscountPercent,
+    setPaymentMethod,
+    setCashTendered,
+    setIsManualCashTendered,
+    setCustomDueDate,
+    setGlobalDiscountMode,
+    setGlobalDiscountValue,
     setCustomDiscounts,
     setNotes,
     claimTerminalOwnership,

@@ -21,6 +21,7 @@ import { useToast } from '../hooks/useToast';
 import { useBarcodeScanner } from '../hooks/useBarcodeScanner';
 import { playScannerBeep } from '../utils/soundEffects';
 import { searchProductByBarcodeOrSku } from '../services/productSearchService';
+import { buildCompactBookMetadataValues } from '../utils/posImprovementsHelpers';
 import { Button } from '../components/common/Button';
 import { Badge } from '../components/common/Badge';
 import { Table, type Column } from '../components/common/Table';
@@ -369,28 +370,46 @@ export const Inventory: React.FC = () => {
     {
       key: 'title',
       header: 'Product / Item Title (PG → 10th)',
-      render: (row) => (
-        <div className="max-w-xs">
-          <div className="font-bold text-slate-900 truncate hover:text-[#071F49] cursor-pointer flex items-center gap-1.5" onClick={() => setViewingProduct(row)}>
-            <span className="truncate">{row.title}</span>
-            {(row.targetClass || row.className) && (
-              <span className="shrink-0 text-[10px] font-bold px-1.5 py-0.5 rounded bg-blue-50 text-[#071F49] border border-blue-200" title="Academic Class Sequence">
-                {row.targetClass || row.className}
-              </span>
-            )}
-          </div>
-          <div className="text-[11px] text-slate-500 truncate mt-0.5">
-            {row.publisherName ? `${row.publisherName} • ` : row.authorOrPublisher ? `${row.authorOrPublisher} • ` : ''}
-            {row.notebookSize || row.notebookSheets || row.notebookGrammage ? (
-              <span className="text-amber-800 font-semibold">
-                {[row.notebookSize, row.notebookSheets ? `${row.notebookSheets} Sh` : '', row.notebookGrammage].filter(Boolean).join(' • ')}
-              </span>
+      render: (row) => {
+        const isNb =
+          row.classification === 'notebook' ||
+          row.classification === 'register' ||
+          Boolean(row.notebookSize || row.notebookSheets || row.notebookGrammage);
+        const meta = buildCompactBookMetadataValues(row);
+
+        return (
+          <div className="max-w-xs space-y-0.5">
+            <div className="font-bold text-slate-900 truncate hover:text-[#071F49] cursor-pointer" onClick={() => setViewingProduct(row)}>
+              <span className="truncate">{row.title}</span>
+            </div>
+            {isNb && (row.notebookSize || row.notebookSheets || row.notebookGrammage) ? (
+              <div className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-xs font-normal text-slate-600 truncate">
+                {row.authorOrPublisher || row.publisherName ? (
+                  <>
+                    <span>{row.publisherName || row.authorOrPublisher}</span>
+                    <span>•</span>
+                  </>
+                ) : null}
+                <span>
+                  {[row.notebookSize, row.notebookSheets ? `${row.notebookSheets} Sh` : '', row.notebookGrammage]
+                    .filter(Boolean)
+                    .join(' • ')}
+                </span>
+              </div>
             ) : (
-              row.edition || 'Standard Edition'
+              <div className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-xs font-normal text-slate-600">
+                <span>{meta.publisher}</span>
+                <span>•</span>
+                <span>{meta.series}</span>
+                <span>•</span>
+                <span>{meta.classLabel}</span>
+                <span>•</span>
+                <span>{meta.discountLabel}</span>
+              </div>
             )}
           </div>
-        </div>
-      ),
+        );
+      },
     },
     {
       key: 'sku',
@@ -419,8 +438,8 @@ export const Inventory: React.FC = () => {
 
         if (isNb && (row.notebookSize || row.notebookSheets || row.notebookGrammage)) {
           return (
-            <div className="text-xs">
-              <span className="inline-flex items-center px-2 py-0.5 rounded-md bg-amber-50 text-amber-900 border border-amber-200/80 text-[10px] font-bold">
+            <div className="text-xs font-normal text-slate-700 space-y-0.5">
+              <div className="truncate max-w-[150px]">
                 {[
                   row.notebookSize,
                   row.notebookSheets ? `${row.notebookSheets} Sh` : '',
@@ -428,8 +447,8 @@ export const Inventory: React.FC = () => {
                 ]
                   .filter(Boolean)
                   .join(' • ')}
-              </span>
-              <div className="text-[11px] text-slate-500 truncate max-w-[150px] mt-0.5">
+              </div>
+              <div className="text-slate-500 truncate max-w-[150px]">
                 {row.authorOrPublisher || 'Notebook / Register'}
               </div>
             </div>
@@ -437,18 +456,18 @@ export const Inventory: React.FC = () => {
         }
 
         return (
-          <div className="text-xs">
-            <div className="font-bold text-slate-800 truncate max-w-[150px]">
+          <div className="text-xs font-normal space-y-0.5">
+            <div className="text-slate-700 truncate max-w-[150px]">
               {row.seriesName ? (
-                <span className="text-[#071F49] flex items-center gap-1 font-bold">
+                <span className="flex items-center gap-1">
                   <Layers className="w-3 h-3 text-[#F5B51B] shrink-0" />
                   <span className="truncate">{row.seriesName}</span>
                 </span>
               ) : (
-                <span className="text-slate-400 font-normal italic">Standalone</span>
+                <span className="text-slate-400 italic">Standalone</span>
               )}
             </div>
-            <div className="text-[11px] text-slate-500 truncate max-w-[150px] mt-0.5">
+            <div className="text-slate-500 truncate max-w-[150px]">
               {row.publisherName || '—'}
             </div>
           </div>
@@ -497,8 +516,8 @@ export const Inventory: React.FC = () => {
         const isLow = row.currentStock <= row.lowStockThreshold;
         return (
           <div className="flex flex-col items-center">
-            <span className={`font-mono text-xs font-bold ${isLow ? 'text-amber-700' : 'text-slate-900'}`}>
-              {formatNumber(row.currentStock)} {row.unit}s
+            <span className={`font-mono text-xs font-normal ${isLow ? 'text-amber-700' : 'text-slate-700'}`}>
+              {formatNumber(row.currentStock)} {row.unit}
             </span>
             {isLow && (
               <span className="inline-flex items-center gap-0.5 text-[10px] font-bold text-amber-700 bg-amber-50 border border-amber-200 px-1.5 py-0.2 rounded mt-0.5">

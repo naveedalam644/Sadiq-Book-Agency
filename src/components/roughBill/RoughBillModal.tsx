@@ -29,6 +29,13 @@ import { saveRoughBill } from '../../services/roughBillService';
 import { getPriceListProducts } from '../../services/priceListService';
 import { getActivePublishers } from '../../services/publisherService';
 import { getActiveSeriesByPublisher } from '../../services/seriesService';
+import { buildCompactBookMetadataValues } from '../../utils/posImprovementsHelpers';
+import {
+  NO_CLASS_OPTION_VALUE,
+  filterRoughBillBooksBySeries,
+  getAvailableClassesForRoughBillSeries,
+  filterRoughBillBooksByClass,
+} from '../../utils/roughBillBookHelpers';
 import { useAuth } from '../../hooks/useAuth';
 import { useToast } from '../../hooks/useToast';
 import { formatCurrency } from '../../utils/formatters';
@@ -67,7 +74,9 @@ export const RoughBillModal: React.FC<RoughBillModalProps> = ({
   const [publishersList, setPublishersList] = useState<PublisherDocument[]>([]);
   const [selectedPublisherId, setSelectedPublisherId] = useState<string>('');
   const [seriesList, setSeriesList] = useState<SeriesDocument[]>([]);
-  const [selectedSeriesId, setSelectedSeriesId] = useState<string>('all');
+  const [isLoadingSeries, setIsLoadingSeries] = useState(false);
+  const [selectedSeriesId, setSelectedSeriesId] = useState<string>('');
+  const [selectedClass, setSelectedClass] = useState<string>('');
   const [availableProducts, setAvailableProducts] = useState<ProductDocument[]>([]);
   const [isLoadingProducts, setIsLoadingProducts] = useState(false);
 
@@ -126,19 +135,29 @@ export const RoughBillModal: React.FC<RoughBillModalProps> = ({
   useEffect(() => {
     if (!selectedPublisherId || selectedPublisherId === 'all') {
       setSeriesList([]);
-      setSelectedSeriesId('all');
+      setSelectedSeriesId('');
+      setSelectedClass('');
+      setIsLoadingSeries(false);
       return;
     }
 
+    setIsLoadingSeries(true);
     getActiveSeriesByPublisher(selectedPublisherId)
       .then((series) => {
         setSeriesList(series);
-        setSelectedSeriesId('all');
+        setSelectedSeriesId('');
+        setSelectedClass('');
       })
-      .catch((err) => console.warn('Failed to load series for publisher:', err));
+      .catch((err) => {
+        console.warn('Failed to load series for publisher:', err);
+        setSeriesList([]);
+      })
+      .finally(() => {
+        setIsLoadingSeries(false);
+      });
   }, [selectedPublisherId]);
 
-  // Load products based on Publisher > Series or Notebook Filters
+  // Load products based on Publisher (for Book hierarchy) or Notebook/Register Filters
   const loadFilteredProducts = useCallback(async () => {
     setIsLoadingProducts(true);
     try {
@@ -151,7 +170,6 @@ export const RoughBillModal: React.FC<RoughBillModalProps> = ({
 
         const prods = await getPriceListProducts({
           publisherId: selectedPublisherId,
-          seriesId: selectedSeriesId !== 'all' ? selectedSeriesId : undefined,
           classification: 'book',
           onlyActive: true,
         });
@@ -180,11 +198,54 @@ export const RoughBillModal: React.FC<RoughBillModalProps> = ({
     } finally {
       setIsLoadingProducts(false);
     }
-  }, [itemCategory, selectedPublisherId, selectedSeriesId, selectedSheetCount, selectedNbSize]);
+  }, [itemCategory, selectedPublisherId, selectedSheetCount, selectedNbSize]);
 
   useEffect(() => {
     loadFilteredProducts();
   }, [loadFilteredProducts]);
+
+  // Exact Cascading Filters for Books: Publisher -> Series -> Class -> Books List
+  const selectedPublisherObj = useMemo(
+    () => publishersList.find((p) => p.id === selectedPublisherId),
+    [publishersList, selectedPublisherId]
+  );
+
+  const selectedSeriesObj = useMemo(
+    () => seriesList.find((s) => s.id === selectedSeriesId),
+    [seriesList, selectedSeriesId]
+  );
+
+  const requireSeriesSelection = !isLoadingSeries && seriesList.length > 0;
+
+  const seriesFilteredBooks = useMemo(
+    () =>
+      filterRoughBillBooksBySeries({
+        books: availableProducts,
+        publisherId: selectedPublisherId,
+        publisherName: selectedPublisherObj?.name,
+        seriesId: selectedSeriesId,
+        seriesName: selectedSeriesObj?.name,
+        requireSeriesSelection,
+      }),
+    [
+      availableProducts,
+      selectedPublisherId,
+      selectedPublisherObj?.name,
+      selectedSeriesId,
+      selectedSeriesObj?.name,
+      requireSeriesSelection,
+    ]
+  );
+
+  const availableClassOptions = useMemo(
+    () => getAvailableClassesForRoughBillSeries(seriesFilteredBooks),
+    [seriesFilteredBooks]
+  );
+
+  const classFilteredBooks = useMemo(
+    () => filterRoughBillBooksByClass(seriesFilteredBooks, selectedClass),
+    [seriesFilteredBooks, selectedClass]
+  );
 
   // Quick Search
   const handleQuickSearch = useCallback(async (term: string) => {
@@ -541,7 +602,7 @@ export const RoughBillModal: React.FC<RoughBillModalProps> = ({
                     selectionMode === 'hierarchy' ? 'bg-[#071F49] text-white shadow-2xs' : 'text-slate-600 hover:text-slate-900'
                   }`}
                 >
-                  Publisher → Series Flow
+                  Publisher → Series → Class
                 </button>
                 <button
                   type="button"
@@ -609,84 +670,220 @@ export const RoughBillModal: React.FC<RoughBillModalProps> = ({
             </div>
           )}
 
-          {/* 1. HIERARCHY FLOW: BOOKS (Publisher -> Series -> Product) */}
+          {/* 1. HIERARCHY FLOW: BOOKS (Publisher -> Series -> Class -> Books List) */}
           {selectionMode === 'hierarchy' && itemCategory === 'book' && (
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 bg-slate-50 p-3 rounded-xl border border-slate-200">
-              {/* Step 1: Publisher Dropdown */}
-              <div>
-                <label className="block text-[11px] font-bold text-slate-700 uppercase tracking-wider mb-1">
-                  1. Publisher *
-                </label>
-                <select
-                  value={selectedPublisherId}
-                  onChange={(e) => {
-                    setSelectedPublisherId(e.target.value);
-                    setSelectedProduct(null);
-                  }}
-                  className="w-full px-2.5 py-1.5 text-xs text-slate-800 border border-slate-300 rounded-lg focus:ring-2 focus:ring-[#071F49] bg-white font-medium"
-                >
-                  <option value="">-- Select Publisher --</option>
-                  {publishersList.map((pub) => (
-                    <option key={pub.id} value={pub.id}>
-                      {pub.name}
+            <div className="space-y-2.5 bg-slate-50 p-3 rounded-xl border border-slate-200">
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                {/* Step 1: Publisher Dropdown */}
+                <div>
+                  <label className="block text-[11px] font-bold text-slate-700 uppercase tracking-wider mb-1">
+                    1. Publisher *
+                  </label>
+                  <select
+                    value={selectedPublisherId}
+                    onChange={(e) => {
+                      setSelectedPublisherId(e.target.value);
+                      setSelectedSeriesId('');
+                      setSelectedClass('');
+                      setSelectedProduct(null);
+                    }}
+                    className="w-full px-2.5 py-1.5 text-xs text-slate-800 border border-slate-300 rounded-lg focus:ring-2 focus:ring-[#071F49] bg-white font-medium"
+                  >
+                    <option value="">-- Select Publisher --</option>
+                    {publishersList.map((pub) => (
+                      <option key={pub.id} value={pub.id}>
+                        {pub.name}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                {/* Step 2: Series Dropdown */}
+                <div>
+                  <label className="block text-[11px] font-bold text-slate-700 uppercase tracking-wider mb-1">
+                    2. Series *
+                  </label>
+                  <select
+                    disabled={!selectedPublisherId || isLoadingSeries || seriesList.length === 0}
+                    value={selectedSeriesId}
+                    onChange={(e) => {
+                      setSelectedSeriesId(e.target.value);
+                      setSelectedClass('');
+                      setSelectedProduct(null);
+                    }}
+                    className="w-full px-2.5 py-1.5 text-xs text-slate-800 border border-slate-300 rounded-lg focus:ring-2 focus:ring-[#071F49] bg-white disabled:bg-slate-100 disabled:text-slate-400 font-medium"
+                  >
+                    <option value="">
+                      {!selectedPublisherId
+                        ? 'First select a publisher'
+                        : isLoadingSeries
+                        ? 'Loading series...'
+                        : seriesList.length === 0
+                        ? 'No series configured'
+                        : '-- Select Series --'}
                     </option>
-                  ))}
-                </select>
+                    {seriesList.map((ser) => (
+                      <option key={ser.id} value={ser.id}>
+                        {ser.name}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                {/* Step 3: Class Dropdown */}
+                <div>
+                  <label className="block text-[11px] font-bold text-slate-700 uppercase tracking-wider mb-1">
+                    3. Class *
+                  </label>
+                  <select
+                    disabled={
+                      !selectedPublisherId ||
+                      isLoadingSeries ||
+                      isLoadingProducts ||
+                      (requireSeriesSelection && !selectedSeriesId)
+                    }
+                    value={selectedClass}
+                    onChange={(e) => {
+                      setSelectedClass(e.target.value);
+                      setSelectedProduct(null);
+                    }}
+                    className="w-full px-2.5 py-1.5 text-xs text-slate-800 border border-slate-300 rounded-lg focus:ring-2 focus:ring-[#071F49] bg-white disabled:bg-slate-100 disabled:text-slate-400 font-medium"
+                  >
+                    <option value="">
+                      {!selectedPublisherId
+                        ? 'First select a publisher'
+                        : isLoadingSeries || isLoadingProducts
+                        ? 'Loading classes...'
+                        : requireSeriesSelection && !selectedSeriesId
+                        ? 'First select a series'
+                        : availableClassOptions.length === 0
+                        ? 'No classes found for this series'
+                        : `-- Select Class (${availableClassOptions.length}) --`}
+                    </option>
+                    {availableClassOptions.map((clsOpt) => (
+                      <option key={clsOpt.value} value={clsOpt.value}>
+                        {clsOpt.label} ({clsOpt.count})
+                      </option>
+                    ))}
+                  </select>
+                </div>
               </div>
 
-              {/* Step 2: Series Dropdown */}
-              <div>
-                <label className="block text-[11px] font-bold text-slate-700 uppercase tracking-wider mb-1">
-                  2. Series
-                </label>
-                <select
-                  disabled={!selectedPublisherId}
-                  value={selectedSeriesId}
-                  onChange={(e) => {
-                    setSelectedSeriesId(e.target.value);
-                    setSelectedProduct(null);
-                  }}
-                  className="w-full px-2.5 py-1.5 text-xs text-slate-800 border border-slate-300 rounded-lg focus:ring-2 focus:ring-[#071F49] bg-white disabled:bg-slate-100 disabled:text-slate-400 font-medium"
-                >
-                  <option value="all">All Series</option>
-                  {seriesList.map((ser) => (
-                    <option key={ser.id} value={ser.id}>
-                      {ser.name}
-                    </option>
-                  ))}
-                </select>
-              </div>
+              {/* Step 4: Compact Books List (Shown for exact Publisher + Series + Class) */}
+              {!selectedPublisherId ? (
+                <div className="text-[11px] text-slate-500 px-1">
+                  Select Publisher → Series → Class above to view books.
+                </div>
+              ) : isLoadingSeries || isLoadingProducts ? (
+                <div className="text-[11px] text-slate-500 px-1 py-2">
+                  Loading books from stock...
+                </div>
+              ) : requireSeriesSelection && !selectedSeriesId ? (
+                <div className="text-[11px] text-slate-500 px-1">
+                  Select a Series to view available Classes.
+                </div>
+              ) : !selectedClass ? (
+                <div className="text-[11px] text-slate-500 px-1">
+                  Select a Class to display matching books ({seriesFilteredBooks.length} in series).
+                </div>
+              ) : (
+                <div className="border border-slate-200 rounded-xl bg-white overflow-hidden">
+                  <div className="px-3 py-1 bg-slate-100/80 border-b border-slate-200 flex items-center justify-between gap-2 text-[11px] text-slate-600">
+                    <span className="truncate">
+                      {selectedPublisherObj?.name || 'Publisher'}
+                      {selectedSeriesObj?.name ? ` • ${selectedSeriesObj.name}` : ''}
+                      {' • '}
+                      {selectedClass === NO_CLASS_OPTION_VALUE ? 'General / No Class' : selectedClass}
+                    </span>
+                    <span className="shrink-0">
+                      {classFilteredBooks.length} {classFilteredBooks.length === 1 ? 'book' : 'books'}
+                    </span>
+                  </div>
 
-              {/* Step 3: Product (Book) Dropdown from Stock */}
-              <div>
-                <label className="block text-[11px] font-bold text-slate-700 uppercase tracking-wider mb-1">
-                  3. Select Book *
-                </label>
-                <select
-                  disabled={!selectedPublisherId || isLoadingProducts}
-                  value={selectedProduct?.id || ''}
-                  onChange={(e) => {
-                    const found = availableProducts.find((p) => p.id === e.target.value);
-                    handleSelectProduct(found || null);
-                  }}
-                  className="w-full px-2.5 py-1.5 text-xs text-slate-800 border border-slate-300 rounded-lg focus:ring-2 focus:ring-[#071F49] bg-white disabled:bg-slate-100 disabled:text-slate-400 font-bold"
-                >
-                  <option value="">
-                    {isLoadingProducts
-                      ? 'Loading books from stock...'
-                      : !selectedPublisherId
-                      ? 'First select a publisher above'
-                      : availableProducts.length === 0
-                      ? 'No books found for this series'
-                      : `-- Select Book (${availableProducts.length} in stock) --`}
-                  </option>
-                  {availableProducts.map((p) => (
-                    <option key={p.id} value={p.id}>
-                      {p.title} (Stock: {p.currentStock ?? 0} pcs • Rs. {p.retailPrice})
-                    </option>
-                  ))}
-                </select>
-              </div>
+                  {classFilteredBooks.length === 0 ? (
+                    <div className="p-3 text-center text-xs text-slate-500">
+                      No books found matching this Publisher, Series, and Class.
+                    </div>
+                  ) : (
+                    <div className="max-h-56 overflow-y-auto divide-y divide-slate-100">
+                      {classFilteredBooks.map((p) => {
+                        const isSelected = selectedProduct?.id === p.id;
+                        const inBillItem = items.find((i) => i.productId === p.id);
+                        const meta = buildCompactBookMetadataValues(p);
+                        const isOut = (p.currentStock || 0) <= 0;
+                        const displayRate =
+                          billType === 'publisher_order'
+                            ? p.costPrice || p.wholesalePrice || p.retailPrice || 0
+                            : p.retailPrice || p.mrp || 0;
+
+                        return (
+                          <div
+                            key={p.id}
+                            onClick={() => handleSelectProduct(p)}
+                            className={`px-3 py-1.5 flex items-center justify-between gap-2 cursor-pointer transition-colors ${
+                              isSelected ? 'bg-amber-50/90' : 'hover:bg-slate-50'
+                            }`}
+                          >
+                            <div className="min-w-0 flex-1 space-y-0.5">
+                              <div className="flex items-center gap-1.5 min-w-0">
+                                <span className="text-xs sm:text-sm font-normal text-slate-900 truncate leading-tight">
+                                  {p.title}
+                                </span>
+                                {inBillItem && (
+                                  <span className="shrink-0 text-[10px] font-normal px-1.5 py-0.2 rounded bg-emerald-50 text-emerald-700 border border-emerald-200">
+                                    In bill ({inBillItem.quantity})
+                                  </span>
+                                )}
+                              </div>
+                              <div className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-[11px] font-normal text-slate-500">
+                                <span className="text-slate-600">{meta.publisher}</span>
+                                <span>•</span>
+                                <span className="text-slate-600">{meta.series}</span>
+                                <span>•</span>
+                                <span className="text-slate-600">{meta.classLabel}</span>
+                                <span>•</span>
+                                <span className="text-slate-600">{meta.discountLabel}</span>
+                                <span>•</span>
+                                <span
+                                  className={
+                                    isOut
+                                      ? 'text-red-600'
+                                      : (p.currentStock || 0) <= (p.lowStockThreshold || 5)
+                                      ? 'text-amber-600'
+                                      : 'text-emerald-700'
+                                  }
+                                >
+                                  {meta.stockLabel}
+                                </span>
+                              </div>
+                            </div>
+
+                            <div className="flex items-center gap-2 shrink-0">
+                              <span className="text-xs sm:text-sm font-normal text-slate-800">
+                                {displayRate}
+                              </span>
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  handleSelectProduct(p);
+                                }}
+                                className={`px-2.5 py-1 rounded-lg text-[11px] font-normal transition cursor-pointer ${
+                                  isSelected
+                                    ? 'bg-[#071F49] text-[#F5B51B]'
+                                    : 'bg-slate-100 hover:bg-slate-200 text-slate-700 border border-slate-200'
+                                }`}
+                              >
+                                {isSelected ? 'Selected' : 'Select'}
+                              </button>
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+              )}
             </div>
           )}
 
