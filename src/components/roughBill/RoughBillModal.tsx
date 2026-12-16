@@ -35,6 +35,8 @@ import {
   filterRoughBillBooksBySeries,
   getAvailableClassesForRoughBillSeries,
   filterRoughBillBooksByClass,
+  formatRoughBillItemHierarchy,
+  filterRoughBillProductsBySearchAndHierarchy,
 } from '../../utils/roughBillBookHelpers';
 import { useAuth } from '../../hooks/useAuth';
 import { useToast } from '../../hooks/useToast';
@@ -89,6 +91,11 @@ export const RoughBillModal: React.FC<RoughBillModalProps> = ({
   const [addQuantity, setAddQuantity] = useState<number>(1);
   const [addUnitPrice, setAddUnitPrice] = useState<number>(0);
   const [addDiscountPercent, setAddDiscountPercent] = useState<number>(0);
+
+  // Inline Book Search inside Publisher -> Series -> Class flow
+  const [inlineBookSearch, setInlineBookSearch] = useState('');
+  const [inlineRemoteResults, setInlineRemoteResults] = useState<ProductDocument[]>([]);
+  const [isInlineSearching, setIsInlineSearching] = useState(false);
 
   // Quick Search State
   const [searchTerm, setSearchTerm] = useState('');
@@ -247,25 +254,114 @@ export const RoughBillModal: React.FC<RoughBillModalProps> = ({
     [seriesFilteredBooks, selectedClass]
   );
 
-  // Quick Search
-  const handleQuickSearch = useCallback(async (term: string) => {
-    if (!term || !term.trim()) {
-      setSearchResults([]);
-      return;
+  // Inline book search: filters active Publisher/Series/Class pool when a publisher is selected,
+  // or queries active shop products directly when no publisher is selected yet.
+  const handleInlineBookSearch = useCallback(
+    async (term: string) => {
+      setInlineBookSearch(term);
+      const trimmed = term.trim();
+      if (!trimmed) {
+        setInlineRemoteResults([]);
+        return;
+      }
+      if (selectedPublisherId) {
+        // Sync local filtering happens in displayedHierarchyBooks
+        setInlineRemoteResults([]);
+        return;
+      }
+      setIsInlineSearching(true);
+      try {
+        const prods = await getPriceListProducts({
+          searchTerm: trimmed,
+          onlyActive: true,
+        });
+        setInlineRemoteResults(prods.slice(0, 30));
+      } catch (err) {
+        console.error('Failed inline rough bill book search:', err);
+      } finally {
+        setIsInlineSearching(false);
+      }
+    },
+    [selectedPublisherId]
+  );
+
+  const displayedHierarchyBooks = useMemo(() => {
+    const hasSearch = inlineBookSearch.trim().length > 0;
+    if (!hasSearch) {
+      return classFilteredBooks;
     }
-    setIsSearching(true);
-    try {
-      const prods = await getPriceListProducts({
-        searchTerm: term,
-        onlyActive: true,
+    if (!selectedPublisherId) {
+      return filterRoughBillProductsBySearchAndHierarchy({
+        products: inlineRemoteResults,
+        searchTerm: inlineBookSearch,
       });
-      setSearchResults(prods.slice(0, 15));
-    } catch (err) {
-      console.error('Failed to search products:', err);
-    } finally {
-      setIsSearching(false);
     }
-  }, []);
+    const basePool = selectedClass
+      ? classFilteredBooks
+      : selectedSeriesId || !requireSeriesSelection
+      ? seriesFilteredBooks
+      : availableProducts;
+
+    return filterRoughBillProductsBySearchAndHierarchy({
+      products: basePool,
+      searchTerm: inlineBookSearch,
+      publisherId: selectedPublisherId,
+      publisherName: selectedPublisherObj?.name,
+      seriesId: selectedSeriesId || undefined,
+      seriesName: selectedSeriesObj?.name,
+      selectedClass: selectedClass || undefined,
+    });
+  }, [
+    inlineBookSearch,
+    classFilteredBooks,
+    selectedPublisherId,
+    selectedPublisherObj?.name,
+    selectedSeriesId,
+    selectedSeriesObj?.name,
+    requireSeriesSelection,
+    selectedClass,
+    seriesFilteredBooks,
+    availableProducts,
+    inlineRemoteResults,
+  ]);
+
+  // Quick Search (respects active Publisher / Series / Class filters if selected)
+  const handleQuickSearch = useCallback(
+    async (term: string) => {
+      if (!term || !term.trim()) {
+        setSearchResults([]);
+        return;
+      }
+      setIsSearching(true);
+      try {
+        const prods = await getPriceListProducts({
+          searchTerm: term,
+          onlyActive: true,
+        });
+        const filtered = filterRoughBillProductsBySearchAndHierarchy({
+          products: prods,
+          searchTerm: term,
+          publisherId: selectedPublisherId || undefined,
+          publisherName: selectedPublisherObj?.name,
+          seriesId: selectedSeriesId || undefined,
+          seriesName: selectedSeriesObj?.name,
+          selectedClass: selectedClass || undefined,
+        });
+        setSearchResults(filtered.slice(0, 25));
+      } catch (err) {
+        console.error('Failed to search products:', err);
+      } finally {
+        setIsSearching(false);
+      }
+    },
+    [
+      selectedPublisherId,
+      selectedPublisherObj?.name,
+      selectedSeriesId,
+      selectedSeriesObj?.name,
+      selectedClass,
+    ]
+  );
 
   // When a product is selected from dropdown or search
   const handleSelectProduct = (prod: ProductDocument | null) => {
@@ -305,6 +401,7 @@ export const RoughBillModal: React.FC<RoughBillModalProps> = ({
       sku: selectedProduct.sku,
       publisherName: selectedProduct.publisherName || selectedProduct.authorOrPublisher || 'Standard',
       seriesName: selectedProduct.seriesName,
+      targetClass: selectedProduct.targetClass || selectedProduct.className || undefined,
       quantity: qty,
       unitPrice: rate,
       discountPercent: disc,
@@ -347,6 +444,7 @@ export const RoughBillModal: React.FC<RoughBillModalProps> = ({
       sku: product.sku,
       publisherName: product.publisherName || product.authorOrPublisher || 'Standard',
       seriesName: product.seriesName,
+      targetClass: product.targetClass || product.className || undefined,
       quantity: qty,
       unitPrice: defaultRate,
       discountPercent: defaultDisc,
@@ -483,6 +581,85 @@ export const RoughBillModal: React.FC<RoughBillModalProps> = ({
     } finally {
       setIsSubmitting(false);
     }
+  };
+
+  const renderCompactBookRow = (p: ProductDocument, clearQuickSearch = false) => {
+    const isSelected = selectedProduct?.id === p.id;
+    const inBillItem = items.find((i) => i.productId === p.id);
+    const meta = buildCompactBookMetadataValues(p);
+    const isOut = (p.currentStock || 0) <= 0;
+    const displayRate =
+      billType === 'publisher_order'
+        ? p.costPrice || p.wholesalePrice || p.retailPrice || 0
+        : p.retailPrice || p.mrp || 0;
+
+    return (
+      <div
+        key={p.id}
+        onClick={() => {
+          handleSelectProduct(p);
+          if (clearQuickSearch) setSearchResults([]);
+        }}
+        className={`px-3 py-1.5 flex items-center justify-between gap-2 cursor-pointer transition-colors ${
+          isSelected ? 'bg-amber-50/90' : 'hover:bg-slate-50'
+        }`}
+      >
+        <div className="min-w-0 flex-1 space-y-0.5">
+          <div className="flex items-center gap-1.5 min-w-0">
+            <span className="text-xs sm:text-sm font-normal text-slate-900 truncate leading-tight">
+              {p.title}
+            </span>
+            {inBillItem && (
+              <span className="shrink-0 text-[10px] font-normal px-1.5 py-0.2 rounded bg-emerald-50 text-emerald-700 border border-emerald-200">
+                In bill ({inBillItem.quantity})
+              </span>
+            )}
+          </div>
+          <div className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-[11px] font-normal text-slate-500">
+            <span className="text-slate-600">{meta.publisher}</span>
+            <span>•</span>
+            <span className="text-slate-600">{meta.series}</span>
+            <span>•</span>
+            <span className="text-slate-600">{meta.classLabel}</span>
+            <span>•</span>
+            <span className="text-slate-600">{meta.discountLabel}</span>
+            <span>•</span>
+            <span
+              className={
+                isOut
+                  ? 'text-red-600'
+                  : (p.currentStock || 0) <= (p.lowStockThreshold || 5)
+                  ? 'text-amber-600'
+                  : 'text-emerald-700'
+              }
+            >
+              {meta.stockLabel}
+            </span>
+          </div>
+        </div>
+
+        <div className="flex items-center gap-2 shrink-0">
+          <span className="text-xs sm:text-sm font-normal text-slate-800">
+            {displayRate}
+          </span>
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              handleSelectProduct(p);
+              if (clearQuickSearch) setSearchResults([]);
+            }}
+            className={`px-2.5 py-1 rounded-lg text-[11px] font-normal transition cursor-pointer ${
+              isSelected
+                ? 'bg-[#071F49] text-[#F5B51B]'
+                : 'bg-slate-100 hover:bg-slate-200 text-slate-700 border border-slate-200'
+            }`}
+          >
+            {isSelected ? 'Selected' : 'Select'}
+          </button>
+        </div>
+      </div>
+    );
   };
 
   return (
@@ -769,10 +946,54 @@ export const RoughBillModal: React.FC<RoughBillModalProps> = ({
                 </div>
               </div>
 
-              {/* Step 4: Compact Books List (Shown for exact Publisher + Series + Class) */}
-              {!selectedPublisherId ? (
+              {/* Step 4: Direct Inline Product Search (respects active Publisher / Series / Class filters) */}
+              <div className="flex items-center gap-2 pt-0.5">
+                <SearchInput
+                  value={inlineBookSearch}
+                  onSearch={handleInlineBookSearch}
+                  placeholder={
+                    selectedPublisherObj?.name
+                      ? `Search within ${selectedPublisherObj.name}${selectedSeriesObj?.name ? ` → ${selectedSeriesObj.name}` : ''}${selectedClass ? ` → ${selectedClass === NO_CLASS_OPTION_VALUE ? 'No Class' : selectedClass}` : ''}...`
+                      : 'Search book / product by title or SKU across shop...'
+                  }
+                  className="flex-1"
+                />
+                {isInlineSearching && (
+                  <span className="text-[11px] text-slate-500 shrink-0">Searching...</span>
+                )}
+              </div>
+
+              {/* Step 5: Compact Books List (Inline Search Results OR Publisher -> Series -> Class Books List) */}
+              {inlineBookSearch.trim().length > 0 ? (
+                <div className="border border-slate-200 rounded-xl bg-white overflow-hidden">
+                  <div className="px-3 py-1 bg-slate-100/80 border-b border-slate-200 flex items-center justify-between gap-2 text-[11px] text-slate-600">
+                    <span className="truncate">
+                      Search results
+                      {selectedPublisherObj?.name ? ` in ${selectedPublisherObj.name}` : ' (All Active Stock)'}
+                      {selectedSeriesObj?.name ? ` • ${selectedSeriesObj.name}` : ''}
+                      {selectedClass
+                        ? ` • ${selectedClass === NO_CLASS_OPTION_VALUE ? 'General / No Class' : selectedClass}`
+                        : ''}
+                    </span>
+                    <span className="shrink-0">
+                      {displayedHierarchyBooks.length} {displayedHierarchyBooks.length === 1 ? 'book' : 'books'}
+                    </span>
+                  </div>
+                  {isInlineSearching ? (
+                    <div className="p-3 text-center text-xs text-slate-500">Searching shop catalog...</div>
+                  ) : displayedHierarchyBooks.length === 0 ? (
+                    <div className="p-3 text-center text-xs text-slate-500">
+                      No matching products found{selectedPublisherObj?.name ? ' under selected filter' : ''}.
+                    </div>
+                  ) : (
+                    <div className="max-h-56 overflow-y-auto divide-y divide-slate-100">
+                      {displayedHierarchyBooks.map((p) => renderCompactBookRow(p))}
+                    </div>
+                  )}
+                </div>
+              ) : !selectedPublisherId ? (
                 <div className="text-[11px] text-slate-500 px-1">
-                  Select Publisher → Series → Class above to view books.
+                  Select Publisher → Series → Class above, or type in the search box to find any book.
                 </div>
               ) : isLoadingSeries || isLoadingProducts ? (
                 <div className="text-[11px] text-slate-500 px-1 py-2">
@@ -780,11 +1001,11 @@ export const RoughBillModal: React.FC<RoughBillModalProps> = ({
                 </div>
               ) : requireSeriesSelection && !selectedSeriesId ? (
                 <div className="text-[11px] text-slate-500 px-1">
-                  Select a Series to view available Classes.
+                  Select a Series to view available Classes, or search above within {selectedPublisherObj?.name}.
                 </div>
               ) : !selectedClass ? (
                 <div className="text-[11px] text-slate-500 px-1">
-                  Select a Class to display matching books ({seriesFilteredBooks.length} in series).
+                  Select a Class to display matching books ({seriesFilteredBooks.length} in series), or search above.
                 </div>
               ) : (
                 <div className="border border-slate-200 rounded-xl bg-white overflow-hidden">
@@ -806,80 +1027,7 @@ export const RoughBillModal: React.FC<RoughBillModalProps> = ({
                     </div>
                   ) : (
                     <div className="max-h-56 overflow-y-auto divide-y divide-slate-100">
-                      {classFilteredBooks.map((p) => {
-                        const isSelected = selectedProduct?.id === p.id;
-                        const inBillItem = items.find((i) => i.productId === p.id);
-                        const meta = buildCompactBookMetadataValues(p);
-                        const isOut = (p.currentStock || 0) <= 0;
-                        const displayRate =
-                          billType === 'publisher_order'
-                            ? p.costPrice || p.wholesalePrice || p.retailPrice || 0
-                            : p.retailPrice || p.mrp || 0;
-
-                        return (
-                          <div
-                            key={p.id}
-                            onClick={() => handleSelectProduct(p)}
-                            className={`px-3 py-1.5 flex items-center justify-between gap-2 cursor-pointer transition-colors ${
-                              isSelected ? 'bg-amber-50/90' : 'hover:bg-slate-50'
-                            }`}
-                          >
-                            <div className="min-w-0 flex-1 space-y-0.5">
-                              <div className="flex items-center gap-1.5 min-w-0">
-                                <span className="text-xs sm:text-sm font-normal text-slate-900 truncate leading-tight">
-                                  {p.title}
-                                </span>
-                                {inBillItem && (
-                                  <span className="shrink-0 text-[10px] font-normal px-1.5 py-0.2 rounded bg-emerald-50 text-emerald-700 border border-emerald-200">
-                                    In bill ({inBillItem.quantity})
-                                  </span>
-                                )}
-                              </div>
-                              <div className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-[11px] font-normal text-slate-500">
-                                <span className="text-slate-600">{meta.publisher}</span>
-                                <span>•</span>
-                                <span className="text-slate-600">{meta.series}</span>
-                                <span>•</span>
-                                <span className="text-slate-600">{meta.classLabel}</span>
-                                <span>•</span>
-                                <span className="text-slate-600">{meta.discountLabel}</span>
-                                <span>•</span>
-                                <span
-                                  className={
-                                    isOut
-                                      ? 'text-red-600'
-                                      : (p.currentStock || 0) <= (p.lowStockThreshold || 5)
-                                      ? 'text-amber-600'
-                                      : 'text-emerald-700'
-                                  }
-                                >
-                                  {meta.stockLabel}
-                                </span>
-                              </div>
-                            </div>
-
-                            <div className="flex items-center gap-2 shrink-0">
-                              <span className="text-xs sm:text-sm font-normal text-slate-800">
-                                {displayRate}
-                              </span>
-                              <button
-                                type="button"
-                                onClick={(e) => {
-                                  e.stopPropagation();
-                                  handleSelectProduct(p);
-                                }}
-                                className={`px-2.5 py-1 rounded-lg text-[11px] font-normal transition cursor-pointer ${
-                                  isSelected
-                                    ? 'bg-[#071F49] text-[#F5B51B]'
-                                    : 'bg-slate-100 hover:bg-slate-200 text-slate-700 border border-slate-200'
-                                }`}
-                              >
-                                {isSelected ? 'Selected' : 'Select'}
-                              </button>
-                            </div>
-                          </div>
-                        );
-                      })}
+                      {classFilteredBooks.map((p) => renderCompactBookRow(p))}
                     </div>
                   )}
                 </div>
@@ -958,13 +1106,31 @@ export const RoughBillModal: React.FC<RoughBillModalProps> = ({
           {/* 3. QUICK SEARCH MODE */}
           {selectionMode === 'quick_search' && (
             <div className="space-y-2">
-              <div className="flex items-center justify-between">
+              <div className="flex items-center justify-between flex-wrap gap-2">
                 <label className="block text-xs font-bold text-slate-700">
                   Search item from store stock by Title, SKU, or Publisher:
                 </label>
-                {isSearching && (
-                  <span className="text-[11px] text-slate-500 font-medium">Searching shop catalog...</span>
-                )}
+                <div className="flex items-center gap-2">
+                  {(selectedPublisherId || selectedSeriesId || selectedClass) && (
+                    <span className="text-[11px] text-slate-600 bg-slate-100 px-2 py-0.5 rounded-md border border-slate-200">
+                      Filter: {[selectedPublisherObj?.name, selectedSeriesObj?.name, selectedClass === NO_CLASS_OPTION_VALUE ? 'No Class' : selectedClass].filter(Boolean).join(' → ')}
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setSelectedPublisherId('');
+                          setSelectedSeriesId('');
+                          setSelectedClass('');
+                        }}
+                        className="ml-1.5 text-rose-600 hover:underline font-medium"
+                      >
+                        Clear
+                      </button>
+                    </span>
+                  )}
+                  {isSearching && (
+                    <span className="text-[11px] text-slate-500 font-medium">Searching shop catalog...</span>
+                  )}
+                </div>
               </div>
               <SearchInput
                 value={searchTerm}
@@ -977,28 +1143,8 @@ export const RoughBillModal: React.FC<RoughBillModalProps> = ({
               />
 
               {searchResults.length > 0 && (
-                <div className="border border-slate-200 rounded-xl max-h-40 overflow-y-auto divide-y divide-slate-100 bg-white">
-                  {searchResults.map((p) => (
-                    <div
-                      key={p.id}
-                      onClick={() => {
-                        handleSelectProduct(p);
-                        setSearchResults([]);
-                      }}
-                      className="p-2 hover:bg-slate-50 cursor-pointer flex items-center justify-between text-xs transition"
-                    >
-                      <div className="min-w-0">
-                        <span className="font-bold text-slate-900">{p.title}</span>
-                        <span className="text-[10px] text-slate-500 ml-2">
-                          {p.publisherName ? `${p.publisherName} • ` : ''}
-                          SKU: {p.sku} • Stock: <strong>{p.currentStock ?? 0} pcs</strong>
-                        </span>
-                      </div>
-                      <span className="font-mono font-bold text-[#071F49]">
-                        Rs. {p.retailPrice}
-                      </span>
-                    </div>
-                  ))}
+                <div className="border border-slate-200 rounded-xl max-h-48 overflow-y-auto divide-y divide-slate-100 bg-white">
+                  {searchResults.map((p) => renderCompactBookRow(p, true))}
                 </div>
               )}
             </div>
@@ -1009,13 +1155,12 @@ export const RoughBillModal: React.FC<RoughBillModalProps> = ({
             <div className="p-3 bg-amber-50/70 border border-amber-300/80 rounded-xl space-y-3 mt-2">
               <div className="flex items-center justify-between flex-wrap gap-2">
                 <div>
-                  <h4 className="text-xs font-black text-[#071F49]">
+                  <h4 className="text-xs font-bold text-[#071F49]">
                     {selectedProduct.title}
                   </h4>
-                  <p className="text-[10px] text-slate-600 mt-0.5">
-                    {selectedProduct.publisherName && <span>Publisher: <strong>{selectedProduct.publisherName}</strong> • </span>}
-                    {selectedProduct.seriesName && <span>Series: <strong>{selectedProduct.seriesName}</strong> • </span>}
-                    <span>SKU: {selectedProduct.sku}</span>
+                  <p className="text-[11px] font-normal text-slate-600 mt-0.5">
+                    {formatRoughBillItemHierarchy(selectedProduct)}
+                    {selectedProduct.sku ? <span className="text-slate-400"> • SKU: {selectedProduct.sku}</span> : null}
                   </p>
                 </div>
                 <div className="flex items-center gap-2">
@@ -1107,7 +1252,7 @@ export const RoughBillModal: React.FC<RoughBillModalProps> = ({
                 <tr className="bg-slate-50 text-slate-600 font-bold border-b border-slate-200">
                   <th className="p-2 w-8 text-center">#</th>
                   <th className="p-2">Item Title & SKU</th>
-                  <th className="p-2 w-28">Publisher / Brand</th>
+                  <th className="p-2 min-w-[170px]">Publisher → Series → Class</th>
                   <th className="p-2 w-20 text-center">Qty</th>
                   <th className="p-2 w-24 text-right">Rate (Rs)</th>
                   <th className="p-2 w-16 text-center">Disc %</th>
@@ -1132,8 +1277,8 @@ export const RoughBillModal: React.FC<RoughBillModalProps> = ({
                           SKU: {item.sku}
                         </div>
                       </td>
-                      <td className="p-2 text-slate-600 text-[11px]">
-                        {item.publisherName || 'Standard'}
+                      <td className="p-2 text-slate-600 text-[11px] font-normal">
+                        {formatRoughBillItemHierarchy(item)}
                       </td>
                       <td className="p-2">
                         <input

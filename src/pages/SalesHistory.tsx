@@ -25,7 +25,6 @@ import {
   type SalesHistoryFilters,
 } from '../services/saleHistoryService';
 import { getCustomerById } from '../services/customerService';
-import { getInvoiceDueStatus } from '../services/dueDateService';
 import { EditDueDateModal } from '../components/sales/EditDueDateModal';
 import { EditSaleInvoiceModal } from '../components/sales/EditSaleInvoiceModal';
 import type {
@@ -39,7 +38,8 @@ import type {
 import { A4InvoiceModal } from '../components/pos/A4InvoiceModal';
 import { WhatsAppMessageModal } from '../components/common/WhatsAppMessageModal';
 import { buildInvoiceWhatsAppMessage, buildSalesReturnWhatsAppMessage } from '../utils/whatsappTemplates';
-import { compareSalesNewestFirst, formatDateTime12, formatInvoiceDisplay, formatInvoiceDisplayDateTime, getInvoiceBusinessDate } from '../utils/formatters';
+import { compareSalesNewestFirst, formatDateTime12, formatInvoiceDisplay } from '../utils/formatters';
+import { formatSaleHistoryKarachiDateTime, isSaleUnpaidStatus } from '../utils/saleHistoryHelpers';
 import { shouldShowItemDiscountPercentage, formatSaleItemDiscountPercent } from '../utils/invoiceDiscountDisplay';
 import { useAuth } from '../hooks/useAuth';
 
@@ -433,8 +433,7 @@ export const SalesHistory: React.FC = () => {
             >
               <option value="all">All Payment Status</option>
               <option value="paid">Paid</option>
-              <option value="partial">Partial</option>
-              <option value="unpaid">Credit / Unpaid</option>
+              <option value="unpaid">Unpaid</option>
             </select>
 
             <button
@@ -443,6 +442,23 @@ export const SalesHistory: React.FC = () => {
             >
               Filter
             </button>
+
+            {(searchTerm || startDate || endDate || customerType !== 'all' || paymentStatus !== 'all') && (
+              <button
+                type="button"
+                onClick={() => {
+                  setSearchTerm('');
+                  setStartDate('');
+                  setEndDate('');
+                  setCustomerType('all');
+                  setPaymentStatus('all');
+                }}
+                className="px-3 py-2 bg-slate-100 hover:bg-slate-200 text-slate-700 font-semibold text-xs rounded-xl border border-slate-300 transition-all"
+                title="Reset all filters"
+              >
+                Reset
+              </button>
+            )}
           </div>
         </form>
       </div>
@@ -456,11 +472,9 @@ export const SalesHistory: React.FC = () => {
                 <th className="py-3 px-4">Invoice No</th>
                 <th className="py-3 px-4">Date & Time</th>
                 <th className="py-3 px-4">Customer</th>
-                <th className="py-3 px-4">Type</th>
                 <th className="py-3 px-4">Terminal</th>
                 <th className="py-3 px-4 text-right">Items</th>
                 <th className="py-3 px-4 text-right">Grand Total</th>
-                <th className="py-3 px-4 text-center">Due Date</th>
                 <th className="py-3 px-4 text-center">Status</th>
                 <th className="py-3 px-4 text-right">Actions</th>
               </tr>
@@ -468,32 +482,23 @@ export const SalesHistory: React.FC = () => {
             <tbody className="divide-y divide-slate-100">
               {isLoading && sales.length === 0 ? (
                 <tr>
-                  <td colSpan={10} className="py-12 text-center text-slate-400">
+                  <td colSpan={8} className="py-12 text-center text-slate-400">
                     Loading sales records...
                   </td>
                 </tr>
               ) : sales.length === 0 ? (
                 <tr>
-                  <td colSpan={10} className="py-12 text-center text-slate-400">
+                  <td colSpan={8} className="py-12 text-center text-slate-400">
                     No sales records found matching your filters.
                   </td>
                 </tr>
               ) : (
                 sales.map((sale) => {
-                  const remaining =
-                    sale.paymentStatus === 'paid'
-                      ? 0
-                      : sale.balanceAddedToCredit > 0
-                      ? sale.balanceAddedToCredit
-                      : sale.paymentMethod === 'credit'
-                      ? sale.grandTotal
-                      : 0;
-                  const dueInfo = getInvoiceDueStatus({
-                    saleDate: getInvoiceBusinessDate(sale),
-                    dueDate: sale.dueDate,
-                    grandTotal: sale.grandTotal,
-                    remainingBalance: remaining,
-                  });
+                  const isUnpaid = isSaleUnpaidStatus(sale);
+                  const statusLabel = isUnpaid ? 'Unpaid' : 'Paid';
+                  const statusBadgeColor = isUnpaid
+                    ? 'bg-rose-50 text-rose-700 border-rose-200'
+                    : 'bg-emerald-50 text-emerald-700 border-emerald-200';
 
                   // Return Status Resolution
                   const retSummary = returnSummariesMap[sale.invoiceNo];
@@ -533,30 +538,17 @@ export const SalesHistory: React.FC = () => {
                           )}
                         </div>
                       </td>
-                      <td className="py-3 px-4 text-slate-600 font-medium">
-                        {formatInvoiceDisplayDateTime(sale.saleDate, sale.createdAt || sale.sessionCreatedAt, sale.invoiceNo)}
+                      <td className="py-3 px-4 text-slate-600 font-medium whitespace-nowrap">
+                        {formatSaleHistoryKarachiDateTime(sale)}
                       </td>
-                      <td className="py-3 px-4 font-semibold text-slate-900">
-                        <div>{sale.customerName}</div>
+                      <td className="py-3 px-4">
+                        <div className="font-semibold text-slate-900">{sale.customerName}</div>
                         {sale.subAccountName && (
-                          <div className="inline-flex items-center gap-1 mt-0.5 px-1.5 py-0.5 bg-blue-50 text-blue-800 border border-blue-200 rounded text-[9.5px] font-semibold">
-                            <Building2 className="w-2.5 h-2.5 shrink-0" />
+                          <div className="mt-0.5 flex items-center gap-1 text-[11px] font-normal text-slate-500">
+                            <Building2 className="w-3 h-3 text-slate-400 shrink-0" />
                             <span>{sale.subAccountName}</span>
                           </div>
                         )}
-                      </td>
-                      <td className="py-3 px-4">
-                        <span
-                          className={`px-2 py-0.5 rounded-full text-[10px] font-bold uppercase ${
-                            sale.customerType === 'parchon'
-                              ? 'bg-emerald-100 text-emerald-800'
-                              : sale.customerType === 'wholesaler'
-                              ? 'bg-blue-100 text-blue-800'
-                              : 'bg-amber-100 text-amber-800'
-                          }`}
-                        >
-                          {sale.customerType}
-                        </span>
                       </td>
                       <td className="py-3 px-4 text-slate-500 font-mono">
                         {sale.terminalId || 'T1'}
@@ -564,18 +556,8 @@ export const SalesHistory: React.FC = () => {
                       <td className="py-3 px-4 text-right font-medium text-slate-700">
                         {sale.items.length}
                       </td>
-                      <td className="py-3 px-4 text-right font-black text-slate-900">
+                      <td className="py-3 px-4 text-right font-black text-slate-900 whitespace-nowrap">
                         PKR {sale.grandTotal.toFixed(2)}
-                      </td>
-                      <td className="py-3 px-4 text-center font-mono">
-                        {sale.dueDate ? (
-                          <div className="flex items-center justify-center gap-1 text-slate-700 font-medium">
-                            <Calendar className="w-3 h-3 text-slate-400" />
-                            <span>{sale.dueDate}</span>
-                          </div>
-                        ) : (
-                          <span className="text-slate-400 italic text-[11px]">None</span>
-                        )}
                       </td>
                       <td className="py-3 px-4 text-center">
                         <div className="flex flex-col items-center justify-center gap-1">
@@ -586,15 +568,15 @@ export const SalesHistory: React.FC = () => {
                                 Full Return (PKR {totalRefunded.toFixed(2)})
                               </span>
                               <span className="text-[9.5px] text-slate-400 line-through">
-                                {dueInfo.label}
+                                {statusLabel}
                               </span>
                             </>
                           ) : isPartialReturn ? (
                             <>
                               <span
-                                className={`px-2 py-0.5 rounded-full text-[10px] font-bold border ${dueInfo.badgeColor}`}
+                                className={`px-2 py-0.5 rounded-full text-[10px] font-bold border ${statusBadgeColor}`}
                               >
-                                {dueInfo.label}
+                                {statusLabel}
                               </span>
                               <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[9px] font-bold bg-amber-100 text-amber-900 border border-amber-300 shadow-2xs">
                                 <RotateCcw className="w-2.5 h-2.5 text-amber-600 shrink-0" />
@@ -603,9 +585,9 @@ export const SalesHistory: React.FC = () => {
                             </>
                           ) : (
                             <span
-                              className={`px-2 py-0.5 rounded-full text-[10px] font-bold border ${dueInfo.badgeColor}`}
+                              className={`px-2 py-0.5 rounded-full text-[10px] font-bold border ${statusBadgeColor}`}
                             >
-                              {dueInfo.label}
+                              {statusLabel}
                             </span>
                           )}
                         </div>
@@ -746,7 +728,7 @@ export const SalesHistory: React.FC = () => {
                 <div>
                   <span className="text-slate-500">Date & Time:</span>
                   <div className="font-semibold text-slate-800">
-                    {formatInvoiceDisplayDateTime(selectedSale.saleDate, selectedSale.createdAt || selectedSale.sessionCreatedAt, selectedSale.invoiceNo)}
+                    {formatSaleHistoryKarachiDateTime(selectedSale)}
                   </div>
                 </div>
                 <div>

@@ -759,6 +759,7 @@ export interface RoughBillItem {
   sku: string;
   publisherName?: string;
   seriesName?: string;
+  targetClass?: string;
   quantity: number;
   unitPrice: number;
   discountPercent?: number;

@@ -129,3 +129,86 @@ export const filterRoughBillBooksByClass = (
     (a.title || '').localeCompare(b.title || '', undefined, { sensitivity: 'base' })
   );
 };
+
+/**
+ * Formats an item's Publisher -> Series -> Class hierarchy cleanly for display
+ * in Rough Bill items, selected product preview, and A4 printout.
+ */
+export const formatRoughBillItemHierarchy = (item: {
+  publisherName?: string;
+  seriesName?: string;
+  targetClass?: string;
+  className?: string;
+}): string => {
+  const parts = [
+    item.publisherName,
+    item.seriesName,
+    item.targetClass || item.className,
+  ]
+    .map((v) => (v || '').trim())
+    .filter(Boolean);
+
+  return parts.length > 0 ? parts.join(' → ') : 'Standard';
+};
+
+/**
+ * Filters a product list by active Publisher/Series/Class filters (when set)
+ * AND search term (matching title, SKU, publisher, series, or class).
+ */
+export const filterRoughBillProductsBySearchAndHierarchy = (params: {
+  products: readonly ProductDocument[];
+  searchTerm?: string;
+  publisherId?: string;
+  publisherName?: string;
+  seriesId?: string;
+  seriesName?: string;
+  selectedClass?: string;
+}): ProductDocument[] => {
+  const {
+    products,
+    searchTerm,
+    publisherId,
+    publisherName,
+    seriesId,
+    seriesName,
+    selectedClass,
+  } = params;
+
+  const q = (searchTerm || '').trim().toLowerCase();
+
+  const filtered = products.filter((p) => {
+    if (publisherId && !matchesPublisherHierarchy(p, publisherId, publisherName)) {
+      return false;
+    }
+    if (seriesId && !matchesSeriesHierarchy(p, seriesId, seriesName)) {
+      return false;
+    }
+    if (selectedClass) {
+      const rawClass = (p.targetClass || p.className || '').trim();
+      if (selectedClass === NO_CLASS_OPTION_VALUE) {
+        if (rawClass.length > 0) return false;
+      } else if (!matchesClassHierarchy(p, selectedClass)) {
+        return false;
+      }
+    }
+    if (q) {
+      const hay = [
+        p.title || '',
+        p.sku || '',
+        p.publisherName || p.authorOrPublisher || '',
+        p.seriesName || '',
+        p.targetClass || p.className || '',
+      ]
+        .join(' ')
+        .toLowerCase();
+      if (!hay.includes(q)) {
+        return false;
+      }
+    }
+    return true;
+  });
+
+  return [...filtered].sort((a, b) =>
+    (a.title || '').localeCompare(b.title || '', undefined, { sensitivity: 'base' })
+  );
+};

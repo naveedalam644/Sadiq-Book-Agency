@@ -28,7 +28,8 @@ import type {
   CustomerType,
 } from '../types/database';
 import { logAuditEvent } from './auditService';
-import { compareSalesNewestFirst, formatInvoiceDisplay, getBusinessTodayYMD, getInvoiceBusinessDate, parseSafeTimestamp } from '../utils/formatters';
+import { compareSalesNewestFirst, getBusinessTodayYMD, parseSafeTimestamp } from '../utils/formatters';
+import { matchesSaleHistoryFilters } from '../utils/saleHistoryHelpers';
 import { updateInventorySummaryDeltas } from './summaryService';
 import {
   restoreBatchesInTransaction,
@@ -74,65 +75,47 @@ export const getSalesHistoryPaginated = async (
     const salesRef = collection(db, 'sales');
     const constraints: any[] = [];
 
-    // Query-level exact filters (Fix 8):
+    // Apply at most ONE indexed equality filter at the Firestore level so combining
+    // Customer Type + Payment Status or filtering Unpaid (which also covers Partial)
+    // never fails on a missing composite index.
     if (filters.customerId) {
       constraints.push(where('customerId', '==', filters.customerId));
     } else if (filters.customerType && filters.customerType !== 'all') {
       constraints.push(where('customerType', '==', filters.customerType));
-    }
-
-    if (filters.paymentStatus && filters.paymentStatus !== 'all') {
-      constraints.push(where('paymentStatus', '==', filters.paymentStatus));
+    } else if (filters.paymentStatus === 'paid') {
+      constraints.push(where('paymentStatus', '==', 'paid'));
     }
 
     // Default order by createdAt DESC
     constraints.push(orderBy('createdAt', 'desc'));
 
+    const hasFilterPaymentStatus = Boolean(filters.paymentStatus && filters.paymentStatus !== 'all');
+    const hasFilterCustomerType = Boolean(!filters.customerId && filters.customerType && filters.customerType !== 'all');
+    const needsInMemoryFilterForStatusOrCombo =
+      Boolean(filters.customerId && hasFilterPaymentStatus) ||
+      Boolean(hasFilterCustomerType && hasFilterPaymentStatus) ||
+      filters.paymentStatus === 'unpaid' ||
+      filters.paymentStatus === 'partial';
+
     const hasInMemoryFilters = Boolean(
       (filters.searchTerm && filters.searchTerm.trim()) ||
       filters.startDate ||
-      filters.endDate
+      filters.endDate ||
+      needsInMemoryFilterForStatusOrCombo
     );
     const term = filters.searchTerm?.trim().toLowerCase() || '';
-    const compactTerm = term.replace(/[^a-z0-9]/g, '');
-    const startYMD = filters.startDate ? filters.startDate.split('T')[0] : '';
-    const endYMD = filters.endDate ? filters.endDate.split('T')[0] : '';
 
-    // Match invoiceNo regardless of spaces/hyphens ("INV 20261212 0002", "INV-20261212-0002", "INV-01", "INV 01", "150")
-    const matchesSearchCriteria = (s: SaleDocument): boolean => {
-      if (filters.customerId && s.customerId !== filters.customerId) return false;
-      if (!filters.customerId && filters.customerType && filters.customerType !== 'all' && s.customerType !== filters.customerType) {
-        return false;
-      }
-      if (filters.paymentStatus && filters.paymentStatus !== 'all' && s.paymentStatus !== filters.paymentStatus) {
-        return false;
-      }
-      if (term) {
-        const rawInv = (s.invoiceNo || '').toLowerCase();
-        const displayInv = formatInvoiceDisplay(s.invoiceNo || '').toLowerCase();
-        const compactInv = rawInv.replace(/[^a-z0-9]/g, '');
-        const matchesText =
-          rawInv.includes(term) ||
-          displayInv.includes(term) ||
-          (compactTerm.length > 0 && compactInv.includes(compactTerm)) ||
-          (s.customerName || '').toLowerCase().includes(term) ||
-          (s.subAccountName && s.subAccountName.toLowerCase().includes(term)) ||
-          (s.terminalId && s.terminalId.toLowerCase().includes(term));
-        if (!matchesText) return false;
-      }
-      const businessDate = getInvoiceBusinessDate(s);
-      if (startYMD && businessDate < startYMD) return false;
-      if (endYMD && businessDate > endYMD) return false;
-      return true;
-    };
+    const matchesSearchCriteria = (s: SaleDocument): boolean =>
+      matchesSaleHistoryFilters(s, filters);
 
-    // When text/date filters are applied client-side, scan forward in bounded batches
-    // so older Sub-Shop/customer invoices beyond the newest 20 records are still found.
-    const batchSize = hasInMemoryFilters ? Math.max(pageSize * 3, 60) : (pageSize + 1);
-    const maxBatches = term ? 25 : hasInMemoryFilters ? 12 : 1;
+    // When text/date/combined filters are applied client-side, scan forward in bounded batches
+    // so older Sub-Shop/customer/unpaid/date-range invoices are reliably found.
+    const batchSize = hasInMemoryFilters ? Math.max(pageSize * 4, 100) : (pageSize + 1);
+    const maxBatches = term ? 30 : hasInMemoryFilters ? 50 : 1;
 
     const collectedSales: SaleDocument[] = [];
     const collectedIds = new Set<string>();
+    let lastKeptDocSnap: QueryDocumentSnapshot<DocumentData> | null = null;
 
     // Fast O(1) direct invoice lookup on first page when query resembles an invoice number
     // so even very old invoices beyond the batch scan window are always found cleanly.
@@ -228,20 +211,18 @@ export const getSalesHistoryPaginated = async (
         if (!matchesSearchCriteria(s)) continue;
         if (collectedIds.has(s.id)) continue;
 
-        collectedIds.add(s.id);
-        collectedSales.push(s);
-        if (collectedSales.length > pageSize) {
+        if (collectedSales.length >= pageSize) {
           reachedLimitInBatch = true;
           break;
         }
+        collectedIds.add(s.id);
+        collectedSales.push(s);
+        lastKeptDocSnap = item.docSnap;
       }
 
       if (reachedLimitInBatch) {
-        // Keep exact cursor just before the overflow item
-        const lastIncluded = collectedSales.pop()!;
-        const lastDocEntry = mappedSales.find((m) => m.sale.id === lastIncluded.id);
         hasMore = true;
-        nextCursor = lastDocEntry ? lastDocEntry.docSnap : rawDocs[rawDocs.length - 1];
+        nextCursor = lastKeptDocSnap;
         break;
       }
 
