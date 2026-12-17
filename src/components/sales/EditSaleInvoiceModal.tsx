@@ -17,7 +17,9 @@ import type {
   CustomerDiscountDocument,
   CustomerDocument,
   ProductDocument,
+  PublisherDocument,
   SaleDocument,
+  SeriesDocument,
 } from '../../types/database';
 import {
   updateSaleInvoiceTransaction,
@@ -25,13 +27,21 @@ import {
 } from '../../services/saleService';
 import { getCustomerById } from '../../services/customerService';
 import { getCustomerDiscountsPaginated } from '../../services/discountService';
-import { getProductsPaginated } from '../../services/productService';
+import { getProductById, getProductsPaginated } from '../../services/productService';
+import { getActivePublishers } from '../../services/publisherService';
+import { getActiveSeriesByPublisher } from '../../services/seriesService';
 import { formatCurrency, formatDateTime12, formatInvoiceDisplay } from '../../utils/formatters';
 import {
+  EDIT_NO_CLASS_OPTION,
   buildEditableItemFromProduct,
   computeEditedInvoiceTotals,
   computePreviewPaymentAmounts,
+  filterEditModalHierarchyProducts,
+  formatEditableItemHierarchy,
+  getEditModalClassOptions,
+  hydrateEditableItemsHierarchy,
   mapSaleItemToEditable,
+  mergeOrReplaceEditableItem,
   resolveInitialPaymentTreatment,
   updateEditableInvoiceItem,
   type InvoicePaymentTreatment,
@@ -71,13 +81,35 @@ export const EditSaleInvoiceModal: React.FC<EditSaleInvoiceModalProps> = ({
   const [searchedProducts, setSearchedProducts] = useState<ProductDocument[]>([]);
   const [isSearchingProducts, setIsSearchingProducts] = useState(false);
 
+  // Publisher -> Series -> Class -> Product Selection State
+  const [publishersList, setPublishersList] = useState<PublisherDocument[]>([]);
+  const [selectedPublisherId, setSelectedPublisherId] = useState<string>('');
+  const [seriesList, setSeriesList] = useState<SeriesDocument[]>([]);
+  const [isLoadingSeries, setIsLoadingSeries] = useState(false);
+  const [selectedSeriesId, setSelectedSeriesId] = useState<string>('');
+  const [selectedClass, setSelectedClass] = useState<string>('');
+  const [publisherProducts, setPublisherProducts] = useState<ProductDocument[]>([]);
+  const [isLoadingPublisherProducts, setIsLoadingPublisherProducts] = useState(false);
+
   const [isSaving, setIsSaving] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+
+  const resetPickerState = () => {
+    setProductSearchTerm('');
+    setSearchedProducts([]);
+    setSelectedPublisherId('');
+    setSeriesList([]);
+    setSelectedSeriesId('');
+    setSelectedClass('');
+    setPublisherProducts([]);
+  };
 
   useEffect(() => {
     if (!isOpen || !sale) return;
 
-    setEditItems((sale.items || []).map(mapSaleItemToEditable));
+    let cancelled = false;
+    const mapped = (sale.items || []).map(mapSaleItemToEditable);
+    setEditItems(mapped);
     setEditSubAccountId(sale.subAccountId || '');
     setEditDueDate(sale.dueDate || '');
     setEditNotes(sale.notes || '');
@@ -88,23 +120,193 @@ export const EditSaleInvoiceModal: React.FC<EditSaleInvoiceModalProps> = ({
     setEditSessionId(`EDIT-${sale.invoiceNo}-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`);
     setIsAddingItem(false);
     setReplacingRowIndex(null);
-    setProductSearchTerm('');
-    setSearchedProducts([]);
+    resetPickerState();
     setErrorMsg(null);
     setIsSaving(false);
 
+    // Hydrate missing Publisher / Series / Class metadata from product catalog without touching amounts
+    const missingMetaIds = Array.from(
+      new Set(
+        mapped
+          .filter(
+            (it) =>
+              it.productId &&
+              (!it.publisherName ||
+                it.publisherName.trim().toLowerCase() === 'unknown' ||
+                !it.seriesName ||
+                !it.targetClass)
+          )
+          .map((it) => it.productId)
+      )
+    );
+    if (missingMetaIds.length > 0) {
+      Promise.all(missingMetaIds.map((pid) => getProductById(pid)))
+        .then((prods) => {
+          if (cancelled) return;
+          const prodMap = new Map<string, ProductDocument>();
+          for (const p of prods) {
+            if (p) prodMap.set(p.id, p);
+          }
+          if (prodMap.size > 0) {
+            setEditItems((prev) => hydrateEditableItemsHierarchy(prev, prodMap));
+          }
+        })
+        .catch(() => {
+          // Safe fallback: preserve existing item metadata
+        });
+    }
+
+    getActivePublishers()
+      .then((pubs) => {
+        if (!cancelled) setPublishersList(pubs);
+      })
+      .catch(() => {
+        if (!cancelled) setPublishersList([]);
+      });
+
     if (sale.customerId) {
       getCustomerById(sale.customerId)
-        .then(setCustomer)
-        .catch(() => setCustomer(null));
+        .then((cust) => {
+          if (!cancelled) setCustomer(cust);
+        })
+        .catch(() => {
+          if (!cancelled) setCustomer(null);
+        });
       getCustomerDiscountsPaginated(sale.customerId, null, 100)
-        .then((res) => setCustomerDiscounts(res.discounts || []))
-        .catch(() => setCustomerDiscounts([]));
+        .then((res) => {
+          if (!cancelled) setCustomerDiscounts(res.discounts || []);
+        })
+        .catch(() => {
+          if (!cancelled) setCustomerDiscounts([]);
+        });
     } else {
       setCustomer(null);
       setCustomerDiscounts([]);
     }
+
+    return () => {
+      cancelled = true;
+    };
   }, [isOpen, sale]);
+
+  // Load Series & Publisher products when Publisher changes
+  useEffect(() => {
+    if (!selectedPublisherId) {
+      setSeriesList([]);
+      setSelectedSeriesId('');
+      setSelectedClass('');
+      setPublisherProducts([]);
+      return;
+    }
+
+    let cancelled = false;
+    setIsLoadingSeries(true);
+    setIsLoadingPublisherProducts(true);
+
+    getActiveSeriesByPublisher(selectedPublisherId)
+      .then((series) => {
+        if (cancelled) return;
+        setSeriesList(series);
+        setSelectedSeriesId('');
+        setSelectedClass('');
+      })
+      .catch(() => {
+        if (!cancelled) setSeriesList([]);
+      })
+      .finally(() => {
+        if (!cancelled) setIsLoadingSeries(false);
+      });
+
+    getProductsPaginated({ publisherId: selectedPublisherId, status: 'active' })
+      .then((res) => {
+        if (!cancelled) setPublisherProducts(res.products || []);
+      })
+      .catch(() => {
+        if (!cancelled) setPublisherProducts([]);
+      })
+      .finally(() => {
+        if (!cancelled) setIsLoadingPublisherProducts(false);
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [selectedPublisherId]);
+
+  const selectedPublisherObj = useMemo(
+    () => publishersList.find((p) => p.id === selectedPublisherId),
+    [publishersList, selectedPublisherId]
+  );
+
+  const selectedSeriesObj = useMemo(
+    () => seriesList.find((s) => s.id === selectedSeriesId),
+    [seriesList, selectedSeriesId]
+  );
+
+  const requireSeriesSelection = !isLoadingSeries && seriesList.length > 0;
+
+  const seriesMatchedProducts = useMemo(() => {
+    if (!selectedPublisherId) return [];
+    return filterEditModalHierarchyProducts({
+      products: publisherProducts,
+      publisherId: selectedPublisherId,
+      publisherName: selectedPublisherObj?.name,
+      seriesId: selectedSeriesId || undefined,
+      seriesName: selectedSeriesObj?.name,
+      requireSeriesSelection,
+    });
+  }, [
+    selectedPublisherId,
+    publisherProducts,
+    selectedPublisherObj?.name,
+    selectedSeriesId,
+    selectedSeriesObj?.name,
+    requireSeriesSelection,
+  ]);
+
+  const availableClassOptions = useMemo(
+    () => getEditModalClassOptions(seriesMatchedProducts),
+    [seriesMatchedProducts]
+  );
+
+  const hierarchyCandidateProducts = useMemo(() => {
+    const hasSearch = productSearchTerm.trim().length > 0;
+    if (!selectedPublisherId) {
+      return hasSearch
+        ? filterEditModalHierarchyProducts({
+            products: searchedProducts,
+            searchTerm: productSearchTerm,
+          })
+        : [];
+    }
+    if (requireSeriesSelection && !selectedSeriesId && !hasSearch) {
+      return [];
+    }
+    if (!selectedClass && availableClassOptions.length > 0 && !hasSearch) {
+      return [];
+    }
+    return filterEditModalHierarchyProducts({
+      products: publisherProducts,
+      publisherId: selectedPublisherId,
+      publisherName: selectedPublisherObj?.name,
+      seriesId: selectedSeriesId || undefined,
+      seriesName: selectedSeriesObj?.name,
+      requireSeriesSelection,
+      selectedClass: selectedClass || undefined,
+      searchTerm: productSearchTerm,
+    });
+  }, [
+    productSearchTerm,
+    selectedPublisherId,
+    searchedProducts,
+    requireSeriesSelection,
+    selectedSeriesId,
+    selectedClass,
+    availableClassOptions.length,
+    publisherProducts,
+    selectedPublisherObj?.name,
+    selectedSeriesObj?.name,
+  ]);
 
   const paidOnInvoice = Number(sale?.paymentApplied) || 0;
   const hasCustomerAccount = Boolean(sale?.customerId);
@@ -159,7 +361,7 @@ export const EditSaleInvoiceModal: React.FC<EditSaleInvoiceModalProps> = ({
 
   const handleSearchProducts = async (term: string) => {
     setProductSearchTerm(term);
-    if (!term.trim()) {
+    if (!term.trim() || selectedPublisherId) {
       setSearchedProducts([]);
       return;
     }
@@ -182,24 +384,17 @@ export const EditSaleInvoiceModal: React.FC<EditSaleInvoiceModalProps> = ({
     const custDisc = Number(customer?.discountPercentage) || 0;
     const built = buildEditableItemFromProduct(prod, custType, custDisc, customerDiscounts);
 
-    if (replacingRowIndex !== null && replacingRowIndex >= 0 && replacingRowIndex < editItems.length) {
-      // Replace existing wrong product, keeping the row's existing quantity
-      const targetQty = editItems[replacingRowIndex].quantity || 1;
-      const withQty = updateEditableInvoiceItem(built, 'quantity', targetQty);
-      setEditItems((prev) => prev.map((it, i) => (i === replacingRowIndex ? withQty : it)));
-    } else {
-      const existingIdx = editItems.findIndex((it) => it.productId === prod.id);
-      if (existingIdx >= 0) {
-        handleItemFieldChange(existingIdx, 'quantity', editItems[existingIdx].quantity + 1);
-      } else {
-        setEditItems((prev) => [...prev, built]);
-      }
-    }
+    setEditItems((prev) =>
+      mergeOrReplaceEditableItem({
+        items: prev,
+        candidateItem: built,
+        replacingRowIndex,
+      })
+    );
 
     setIsAddingItem(false);
     setReplacingRowIndex(null);
-    setProductSearchTerm('');
-    setSearchedProducts([]);
+    resetPickerState();
     setErrorMsg(null);
   };
 
@@ -388,8 +583,7 @@ export const EditSaleInvoiceModal: React.FC<EditSaleInvoiceModalProps> = ({
               onClick={() => {
                 setReplacingRowIndex(null);
                 setIsAddingItem(!isAddingItem);
-                setProductSearchTerm('');
-                setSearchedProducts([]);
+                resetPickerState();
               }}
               className="text-xs font-bold text-blue-700 hover:text-blue-900 hover:underline flex items-center gap-1 cursor-pointer"
             >
@@ -399,63 +593,178 @@ export const EditSaleInvoiceModal: React.FC<EditSaleInvoiceModalProps> = ({
           </div>
 
           {(isAddingItem || replacingRowIndex !== null) && (
-            <div className="p-3 bg-blue-50/70 border-b border-blue-200 space-y-2">
+            <div className="p-3 bg-blue-50/70 border-b border-blue-200 space-y-2.5">
               <div className="flex items-center justify-between">
                 <span className="text-xs font-bold text-blue-900">
                   {replacingRowIndex !== null
                     ? `Select Replacement Product for Row #${replacingRowIndex + 1} (${editItems[replacingRowIndex]?.productName})`
-                    : 'Search & Add Missing Product to Invoice'}
+                    : 'Add Missing Product — Publisher → Series → Class → Product'}
                 </span>
                 <button
                   type="button"
                   onClick={() => {
                     setIsAddingItem(false);
                     setReplacingRowIndex(null);
-                    setProductSearchTerm('');
-                    setSearchedProducts([]);
+                    resetPickerState();
                   }}
                   className="text-[11px] text-slate-500 hover:text-slate-700 font-semibold cursor-pointer"
                 >
                   Close
                 </button>
               </div>
+
+              {/* Guided Publisher -> Series -> Class Selection */}
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                <div>
+                  <label className="block text-[10px] font-bold text-slate-600 uppercase tracking-wider mb-1">
+                    1. Publisher *
+                  </label>
+                  <select
+                    value={selectedPublisherId}
+                    onChange={(e) => {
+                      setSelectedPublisherId(e.target.value);
+                      setSelectedSeriesId('');
+                      setSelectedClass('');
+                    }}
+                    className="w-full px-2.5 py-1.5 text-xs text-slate-800 border border-slate-300 rounded-lg bg-white focus:ring-2 focus:ring-[#071F49] focus:outline-none"
+                  >
+                    <option value="">-- Select Publisher --</option>
+                    {publishersList.map((pub) => (
+                      <option key={pub.id} value={pub.id}>
+                        {pub.name}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div>
+                  <label className="block text-[10px] font-bold text-slate-600 uppercase tracking-wider mb-1">
+                    2. Series *
+                  </label>
+                  <select
+                    disabled={!selectedPublisherId || isLoadingSeries || seriesList.length === 0}
+                    value={selectedSeriesId}
+                    onChange={(e) => {
+                      setSelectedSeriesId(e.target.value);
+                      setSelectedClass('');
+                    }}
+                    className="w-full px-2.5 py-1.5 text-xs text-slate-800 border border-slate-300 rounded-lg bg-white disabled:bg-slate-100 disabled:text-slate-400 focus:ring-2 focus:ring-[#071F49] focus:outline-none"
+                  >
+                    <option value="">
+                      {!selectedPublisherId
+                        ? 'First select a publisher'
+                        : isLoadingSeries
+                        ? 'Loading series...'
+                        : seriesList.length === 0
+                        ? 'No series configured'
+                        : '-- Select Series --'}
+                    </option>
+                    {seriesList.map((ser) => (
+                      <option key={ser.id} value={ser.id}>
+                        {ser.name}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div>
+                  <label className="block text-[10px] font-bold text-slate-600 uppercase tracking-wider mb-1">
+                    3. Class *
+                  </label>
+                  <select
+                    disabled={
+                      !selectedPublisherId ||
+                      isLoadingSeries ||
+                      isLoadingPublisherProducts ||
+                      (requireSeriesSelection && !selectedSeriesId)
+                    }
+                    value={selectedClass}
+                    onChange={(e) => setSelectedClass(e.target.value)}
+                    className="w-full px-2.5 py-1.5 text-xs text-slate-800 border border-slate-300 rounded-lg bg-white disabled:bg-slate-100 disabled:text-slate-400 focus:ring-2 focus:ring-[#071F49] focus:outline-none"
+                  >
+                    <option value="">
+                      {!selectedPublisherId
+                        ? 'First select a publisher'
+                        : isLoadingSeries || isLoadingPublisherProducts
+                        ? 'Loading classes...'
+                        : requireSeriesSelection && !selectedSeriesId
+                        ? 'First select a series'
+                        : availableClassOptions.length === 0
+                        ? 'All products shown below'
+                        : `-- Select Class (${availableClassOptions.length}) --`}
+                    </option>
+                    {availableClassOptions.map((clsOpt) => (
+                      <option key={clsOpt.value} value={clsOpt.value}>
+                        {clsOpt.label} ({clsOpt.count})
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+
+              {/* Optional Search within selected hierarchy or globally across active catalog */}
               <div className="relative">
                 <Input
-                  placeholder="Type book title, SKU, or barcode to search..."
+                  placeholder={
+                    selectedPublisherObj?.name
+                      ? `Search within ${selectedPublisherObj.name}${selectedSeriesObj?.name ? ` → ${selectedSeriesObj.name}` : ''}${selectedClass ? ` → ${selectedClass === EDIT_NO_CLASS_OPTION ? 'General / No Class' : selectedClass}` : ''}...`
+                      : 'Or type book title, SKU, or barcode to search across shop...'
+                  }
                   value={productSearchTerm}
                   onChange={(e) => handleSearchProducts(e.target.value)}
-                  autoFocus
                 />
-                {isSearchingProducts && (
-                  <span className="absolute right-3 top-2.5 text-xs text-slate-400">Searching...</span>
+                {(isSearchingProducts || isLoadingPublisherProducts) && (
+                  <span className="absolute right-3 top-2.5 text-xs text-slate-400">Loading...</span>
                 )}
               </div>
-              {searchedProducts.length > 0 && (
-                <div className="max-h-48 overflow-y-auto bg-white border border-slate-200 rounded-lg divide-y divide-slate-100 shadow-sm text-xs">
-                  {searchedProducts.map((p) => (
-                    <div
-                      key={p.id}
-                      onClick={() => handleSelectProduct(p)}
-                      className="p-2 hover:bg-blue-50 cursor-pointer flex items-center justify-between transition"
-                    >
-                      <div>
-                        <div className="font-bold text-slate-900">{p.title}</div>
-                        <div className="text-[11px] text-slate-500 font-mono">
-                          Class: {p.targetClass || p.className || 'N/A'} • Stock: {p.currentStock} {p.publisherName ? `• ${p.publisherName}` : ''}
+
+              {/* Guided / Filtered Candidate Products List */}
+              {hierarchyCandidateProducts.length > 0 ? (
+                <div className="max-h-52 overflow-y-auto bg-white border border-slate-200 rounded-lg divide-y divide-slate-100 shadow-xs text-xs">
+                  {hierarchyCandidateProducts.map((p) => {
+                    const hierarchyLabel = formatEditableItemHierarchy(p);
+                    const inEdit = editItems.find((ei) => ei.productId === p.id);
+                    return (
+                      <div
+                        key={p.id}
+                        onClick={() => handleSelectProduct(p)}
+                        className="px-3 py-1.5 hover:bg-blue-50 cursor-pointer flex items-center justify-between gap-2 transition"
+                      >
+                        <div className="min-w-0 flex-1">
+                          <div className="flex items-center gap-1.5">
+                            <span className="font-medium text-slate-900 truncate">{p.title}</span>
+                            {inEdit && (
+                              <span className="text-[10px] px-1.5 py-0.2 rounded bg-emerald-50 text-emerald-700 border border-emerald-200 shrink-0">
+                                In bill ({inEdit.quantity})
+                              </span>
+                            )}
+                          </div>
+                          <div className="text-[11px] font-normal text-slate-500">
+                            {hierarchyLabel ? `${hierarchyLabel} • ` : ''}
+                            Stock: {p.currentStock ?? 0} {p.unit || 'pcs'}
+                          </div>
+                        </div>
+                        <div className="text-right shrink-0 flex items-center gap-2">
+                          <span className="font-normal text-slate-800">
+                            {p.retailPrice || p.costPrice || 0}
+                          </span>
+                          <span className="px-2 py-0.5 rounded bg-blue-50 text-blue-700 border border-blue-200 text-[10.5px] font-medium">
+                            {replacingRowIndex !== null ? 'Replace' : '+ Add'}
+                          </span>
                         </div>
                       </div>
-                      <div className="text-right">
-                        <span className="font-mono font-bold text-slate-900">
-                          {formatCurrency(p.retailPrice || p.costPrice || 0)}
-                        </span>
-                        <span className="block text-[10px] text-blue-600 font-bold">
-                          {replacingRowIndex !== null ? 'Replace' : '+ Add'}
-                        </span>
-                      </div>
-                    </div>
-                  ))}
+                    );
+                  })}
                 </div>
-              )}
+              ) : selectedPublisherId &&
+                !isLoadingSeries &&
+                !isLoadingPublisherProducts &&
+                (!requireSeriesSelection || selectedSeriesId) &&
+                (selectedClass || availableClassOptions.length === 0 || productSearchTerm.trim()) ? (
+                <div className="p-2.5 bg-white border border-slate-200 rounded-lg text-center text-[11px] text-slate-500">
+                  No matching products found for this Publisher / Series / Class filter.
+                </div>
+              ) : null}
             </div>
           )}
 
@@ -477,8 +786,18 @@ export const EditSaleInvoiceModal: React.FC<EditSaleInvoiceModalProps> = ({
                 {editItems.map((it, idx) => (
                   <tr key={`${it.productId}-${idx}`} className="hover:bg-slate-50/60 transition">
                     <td className="px-2.5 py-1.5 text-slate-400 font-mono text-[11px]">{idx + 1}</td>
-                    <td className="px-2.5 py-1.5 font-semibold text-slate-800">
-                      <span className="line-clamp-1">{it.productName}</span>
+                    <td className="px-2.5 py-2">
+                      <div className="font-medium text-slate-900 leading-snug line-clamp-1">
+                        {it.productName}
+                      </div>
+                      {(() => {
+                        const hierarchyLine = formatEditableItemHierarchy(it);
+                        return hierarchyLine ? (
+                          <div className="text-[11px] font-normal text-slate-500 leading-tight mt-0.5">
+                            {hierarchyLine}
+                          </div>
+                        ) : null;
+                      })()}
                     </td>
                     <td className="px-2.5 py-1.5 font-mono text-[11px] text-slate-500">{it.sku}</td>
                     <td className="px-2.5 py-1.5 text-center">
@@ -534,8 +853,7 @@ export const EditSaleInvoiceModal: React.FC<EditSaleInvoiceModalProps> = ({
                         onClick={() => {
                           setIsAddingItem(false);
                           setReplacingRowIndex(idx);
-                          setProductSearchTerm('');
-                          setSearchedProducts([]);
+                          resetPickerState();
                         }}
                         className="p-1 text-blue-600 hover:text-blue-800 rounded cursor-pointer transition"
                         title="Replace wrong product"

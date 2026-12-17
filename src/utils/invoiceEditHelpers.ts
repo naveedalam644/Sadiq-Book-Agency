@@ -6,6 +6,14 @@ import type {
   CustomerDiscountDocument,
 } from '../types/database';
 import type { UpdateSaleInvoiceItemInput } from '../services/saleService';
+import {
+  matchesPublisherHierarchy,
+  matchesSeriesHierarchy,
+  matchesClassHierarchy,
+  getClassSortRank,
+} from './purchaseFormHelpers.ts';
+
+export const EDIT_NO_CLASS_OPTION = '__no_class__';
 
 const roundMoney = (val: number): number => {
   const num = Number(val) || 0;
@@ -289,4 +297,228 @@ export const reconcileItemBatchDepletions = (params: {
     batchesDepleted: merged,
     weightedUnitCost: totalQty > 0 ? roundCost(totalCost / totalQty) : roundCost(fallbackUnitCost),
   };
+};
+
+/**
+ * Hydrates missing or 'Unknown' publisherName, seriesName, and targetClass
+ * metadata on editable invoice items from canonical product documents without
+ * mutating prices, discounts, quantities, or totals.
+ */
+export const hydrateEditableItemsHierarchy = (
+  items: readonly UpdateSaleInvoiceItemInput[],
+  productsById: ReadonlyMap<string, ProductDocument>
+): UpdateSaleInvoiceItemInput[] => {
+  return items.map((it) => {
+    const prod = productsById.get(it.productId);
+    if (!prod) return it;
+
+    const currentPub = (it.publisherName || '').trim();
+    const resolvedPub =
+      currentPub && currentPub.toLowerCase() !== 'unknown'
+        ? currentPub
+        : prod.publisherName?.trim() || currentPub || undefined;
+
+    const currentSeries = (it.seriesName || '').trim();
+    const resolvedSeries = currentSeries || prod.seriesName?.trim() || undefined;
+
+    const currentClass = (it.targetClass || '').trim();
+    const resolvedClass =
+      currentClass || (prod.targetClass || prod.className || '').trim() || undefined;
+
+    if (
+      resolvedPub === it.publisherName &&
+      resolvedSeries === it.seriesName &&
+      resolvedClass === it.targetClass
+    ) {
+      return it;
+    }
+
+    return {
+      ...it,
+      ...(resolvedPub ? { publisherName: resolvedPub } : {}),
+      ...(resolvedSeries ? { seriesName: resolvedSeries } : {}),
+      ...(resolvedClass ? { targetClass: resolvedClass } : {}),
+    };
+  });
+};
+
+/**
+ * Formats compact non-bold Publisher • Series • Class hierarchy line for an item.
+ */
+export const formatEditableItemHierarchy = (item: {
+  publisherName?: string;
+  seriesName?: string;
+  targetClass?: string;
+  className?: string;
+}): string => {
+  const pub = (item.publisherName || '').trim();
+  const cleanPub = pub && pub.toLowerCase() !== 'unknown' ? pub : '';
+  const series = (item.seriesName || '').trim();
+  const cls = (item.targetClass || item.className || '').trim();
+  const parts = [cleanPub, series, cls].filter(Boolean);
+  return parts.length > 0 ? parts.join(' • ') : '';
+};
+
+export interface EditModalClassOption {
+  value: string;
+  label: string;
+  count: number;
+  rank: number;
+}
+
+/**
+ * Extracts distinct sorted Class options from products matching the selected Publisher + Series.
+ */
+export const getEditModalClassOptions = (
+  seriesProducts: readonly ProductDocument[]
+): EditModalClassOption[] => {
+  const map = new Map<string, EditModalClassOption>();
+
+  for (const prod of seriesProducts) {
+    const raw = (prod.targetClass || prod.className || '').trim();
+    if (!raw) {
+      const ex = map.get(EDIT_NO_CLASS_OPTION);
+      if (ex) ex.count += 1;
+      else {
+        map.set(EDIT_NO_CLASS_OPTION, {
+          value: EDIT_NO_CLASS_OPTION,
+          label: 'General / No Class',
+          count: 1,
+          rank: 9999,
+        });
+      }
+      continue;
+    }
+    const rank = getClassSortRank(raw);
+    const key = rank !== 999 ? `rank_${rank}` : `raw_${raw.toLowerCase().replace(/\s+/g, ' ')}`;
+    const ex = map.get(key);
+    if (ex) ex.count += 1;
+    else {
+      map.set(key, {
+        value: raw,
+        label: raw,
+        count: 1,
+        rank,
+      });
+    }
+  }
+
+  return Array.from(map.values()).sort((a, b) => {
+    if (a.rank !== b.rank) return a.rank - b.rank;
+    return a.label.localeCompare(b.label, undefined, { sensitivity: 'base' });
+  });
+};
+
+/**
+ * Filters products strictly using canonical Publisher -> Series -> Class matching
+ * plus optional search term, preventing partial substring bleed (e.g. Class 1 vs Class 10
+ * or Kingdom vs New Kingdom).
+ */
+export const filterEditModalHierarchyProducts = (params: {
+  products: readonly ProductDocument[];
+  publisherId?: string;
+  publisherName?: string;
+  seriesId?: string;
+  seriesName?: string;
+  requireSeriesSelection?: boolean;
+  selectedClass?: string;
+  searchTerm?: string;
+}): ProductDocument[] => {
+  const {
+    products,
+    publisherId,
+    publisherName,
+    seriesId,
+    seriesName,
+    requireSeriesSelection = false,
+    selectedClass,
+    searchTerm,
+  } = params;
+
+  const q = (searchTerm || '').trim().toLowerCase();
+
+  const filtered = products.filter((p) => {
+    if (publisherId && !matchesPublisherHierarchy(p, publisherId, publisherName)) {
+      return false;
+    }
+    if (requireSeriesSelection && !seriesId && !q) {
+      return false;
+    }
+    if (seriesId && !matchesSeriesHierarchy(p, seriesId, seriesName)) {
+      return false;
+    }
+    if (selectedClass) {
+      const rawClass = (p.targetClass || p.className || '').trim();
+      if (selectedClass === EDIT_NO_CLASS_OPTION) {
+        if (rawClass.length > 0) return false;
+      } else if (!matchesClassHierarchy(p, selectedClass)) {
+        return false;
+      }
+    }
+    if (q) {
+      const hay = [
+        p.title || '',
+        p.sku || '',
+        p.barcode || '',
+        p.publisherName || '',
+        p.seriesName || '',
+        p.targetClass || p.className || '',
+      ]
+        .join(' ')
+        .toLowerCase();
+      if (!hay.includes(q)) return false;
+    }
+    return true;
+  });
+
+  return [...filtered].sort((a, b) =>
+    (a.title || '').localeCompare(b.title || '', undefined, { sensitivity: 'base' })
+  );
+};
+
+/**
+ * Adds a missing product or replaces a wrong product row cleanly while ensuring
+ * a given productId never appears on two separate rows (preserving exact FIFO batches).
+ */
+export const mergeOrReplaceEditableItem = (params: {
+  items: readonly UpdateSaleInvoiceItemInput[];
+  candidateItem: UpdateSaleInvoiceItemInput;
+  replacingRowIndex: number | null;
+}): UpdateSaleInvoiceItemInput[] => {
+  const { items, candidateItem, replacingRowIndex } = params;
+
+  if (
+    replacingRowIndex !== null &&
+    replacingRowIndex >= 0 &&
+    replacingRowIndex < items.length
+  ) {
+    const targetQty = items[replacingRowIndex].quantity || 1;
+    const withQty = updateEditableInvoiceItem(candidateItem, 'quantity', targetQty);
+    const existingOtherIdx = items.findIndex(
+      (it, idx) => idx !== replacingRowIndex && it.productId === candidateItem.productId
+    );
+
+    if (existingOtherIdx >= 0) {
+      return items
+        .map((it, idx) =>
+          idx === existingOtherIdx
+            ? updateEditableInvoiceItem(it, 'quantity', (it.quantity || 0) + targetQty)
+            : it
+        )
+        .filter((_, idx) => idx !== replacingRowIndex);
+    }
+
+    return items.map((it, idx) => (idx === replacingRowIndex ? withQty : it));
+  }
+
+  const existingIdx = items.findIndex((it) => it.productId === candidateItem.productId);
+  if (existingIdx >= 0) {
+    return items.map((it, idx) =>
+      idx === existingIdx
+        ? updateEditableInvoiceItem(it, 'quantity', (it.quantity || 0) + (candidateItem.quantity || 1))
+        : it
+    );
+  }
+
+  return [...items, candidateItem];
 };

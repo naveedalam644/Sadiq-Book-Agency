@@ -163,15 +163,43 @@ export const getSalesHistoryPaginated = async (
     let hasMore = false;
     let nextCursor: QueryDocumentSnapshot<DocumentData> | null = null;
 
-    for (let batch = 0; batch < maxBatches; batch++) {
-      const batchConstraints = [...constraints];
+    let activeConstraints = constraints;
+    let activeHasInMemory = hasInMemoryFilters;
+    let activeBatchSize = batchSize;
+    let activeMaxBatches = maxBatches;
+    let usedIndexFallback = false;
+
+    for (let batch = 0; batch < activeMaxBatches; batch++) {
+      const batchConstraints = [...activeConstraints];
       if (scanCursor) {
         batchConstraints.push(startAfter(scanCursor));
       }
-      batchConstraints.push(limit(batchSize));
+      batchConstraints.push(limit(activeBatchSize));
 
       const q = query(salesRef, ...batchConstraints);
-      const snap = await getDocs(q);
+      let snap;
+      try {
+        snap = await getDocs(q);
+      } catch (queryErr: any) {
+        const isMissingIndex =
+          queryErr?.code === 'failed-precondition' ||
+          /index/i.test(String(queryErr?.message || ''));
+
+        if (!usedIndexFallback && isMissingIndex && activeConstraints.length > 1) {
+          // Live Firestore project may not have the composite index deployed;
+          // fall back seamlessly to single-field orderBy('createdAt', 'desc') + in-memory AND filter.
+          usedIndexFallback = true;
+          activeConstraints = [orderBy('createdAt', 'desc')];
+          activeHasInMemory = true;
+          activeBatchSize = Math.max(pageSize * 4, 100);
+          activeMaxBatches = 50;
+          scanCursor = cursorDoc;
+          batch = -1;
+          continue;
+        }
+        throw queryErr;
+      }
+
       if (snap.empty) {
         hasMore = false;
         nextCursor = null;
@@ -197,7 +225,7 @@ export const getSalesHistoryPaginated = async (
         };
       });
 
-      if (!hasInMemoryFilters) {
+      if (!activeHasInMemory) {
         hasMore = rawDocs.length > pageSize;
         const pageItems = hasMore ? mappedSales.slice(0, pageSize) : mappedSales;
         collectedSales.push(...pageItems.map((x) => x.sale));
@@ -226,14 +254,14 @@ export const getSalesHistoryPaginated = async (
         break;
       }
 
-      if (rawDocs.length < batchSize) {
+      if (rawDocs.length < activeBatchSize) {
         hasMore = false;
         nextCursor = null;
         break;
       }
 
       scanCursor = rawDocs[rawDocs.length - 1];
-      hasMore = batch === maxBatches - 1;
+      hasMore = batch === activeMaxBatches - 1;
       nextCursor = hasMore ? scanCursor : null;
     }
 

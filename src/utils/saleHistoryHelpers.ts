@@ -34,6 +34,7 @@ export interface SaleHistoryLikeRecord {
   balanceAddedToCredit?: number;
   grandTotal?: number;
   paidAmount?: number;
+  paymentApplied?: number;
 }
 
 const YYYY_MM_DD_RE = /^(\d{4})-(\d{2})-(\d{2})$/;
@@ -186,18 +187,38 @@ export function isSaleUnpaidStatus(sale: SaleHistoryLikeRecord): boolean {
     if (typeof sale.balanceAddedToCredit === 'number' && Number.isFinite(sale.balanceAddedToCredit)) {
       return sale.balanceAddedToCredit > 0.01;
     }
-    if (
-      typeof sale.grandTotal === 'number' &&
-      typeof sale.paidAmount === 'number' &&
-      Number.isFinite(sale.grandTotal) &&
-      Number.isFinite(sale.paidAmount)
-    ) {
-      return sale.grandTotal - sale.paidAmount > 0.01;
+    const effectivePaid =
+      typeof sale.paidAmount === 'number' && Number.isFinite(sale.paidAmount)
+        ? sale.paidAmount
+        : typeof sale.paymentApplied === 'number' && Number.isFinite(sale.paymentApplied)
+        ? sale.paymentApplied
+        : undefined;
+    if (typeof sale.grandTotal === 'number' && effectivePaid !== undefined && Number.isFinite(sale.grandTotal)) {
+      return sale.grandTotal - effectivePaid > 0.01;
     }
     return true;
   }
   const balance = Number(sale.balanceAddedToCredit ?? 0);
-  return Number.isFinite(balance) && balance > 0.01;
+  if (Number.isFinite(balance) && balance > 0.01) {
+    return true;
+  }
+  if (String(sale.paymentMethod || '').trim().toLowerCase() === 'credit') {
+    const paid = Number(sale.paidAmount ?? sale.paymentApplied ?? 0);
+    const total = Number(sale.grandTotal ?? 0);
+    return total - paid > 0.01;
+  }
+  return false;
+}
+
+export function normalizeSaleCustomerType(rawType?: string, customerId?: string): string {
+  const clean = String(rawType || '').trim().toLowerCase();
+  if (!clean) {
+    return customerId ? '' : 'parchon';
+  }
+  if (clean === 'wholesale' || clean === 'wholesaler') return 'wholesaler';
+  if (clean === 'market_shop' || clean === 'market shop' || clean === 'marketshop') return 'marketshop';
+  if (clean === 'walkin' || clean === 'walk-in' || clean === 'retail' || clean === 'parchon') return 'parchon';
+  return clean;
 }
 
 function normalizeFilterYMD(raw?: string): string {
@@ -219,9 +240,9 @@ export function matchesSaleHistoryFilters(
     return false;
   }
 
-  const wantedCustomerType = String(filters.customerType || '').trim().toLowerCase();
+  const wantedCustomerType = normalizeSaleCustomerType(filters.customerType, '__explicit__');
   if (wantedCustomerType && wantedCustomerType !== 'all') {
-    const actualType = String(sale.customerType || '').trim().toLowerCase();
+    const actualType = normalizeSaleCustomerType(sale.customerType, sale.customerId);
     if (actualType !== wantedCustomerType) {
       return false;
     }
