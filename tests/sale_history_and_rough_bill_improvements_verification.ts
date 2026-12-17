@@ -2,8 +2,8 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import {
-  formatSaleHistoryKarachiDateTime,
-  getSaleHistoryKarachiDateYMD,
+  formatSaleHistoryLocalDateTime,
+  getSaleHistoryLocalDateYMD,
   isSaleUnpaidStatus,
   matchesSaleHistoryFilters,
   type SaleHistoryLikeRecord,
@@ -31,38 +31,38 @@ console.log('\n================================================================'
 console.log('📋 SALE HISTORY & ROUGH BILL IMPROVEMENTS VERIFICATION');
 console.log('================================================================\n');
 
-test('1. Sale History Asia/Karachi 12-hour Date/Time & Midnight Boundary', () => {
-  // 2026-12-16 12:30 UTC === 2026-12-16 05:30 PM Asia/Karachi
+test('1. Sale History Device-Local 12-hour Date/Time & Midnight Boundary', () => {
+  const localAfternoon = new Date(2026, 11, 16, 17, 30, 0);
   const afternoonSale: SaleHistoryLikeRecord = {
-    createdAt: '2026-12-16T12:30:00.000Z',
+    createdAt: localAfternoon.toISOString(),
     saleDate: '2026-12-16',
   };
-  assert.equal(formatSaleHistoryKarachiDateTime(afternoonSale), '16/12/2026, 05:30 PM');
-  assert.equal(getSaleHistoryKarachiDateYMD(afternoonSale), '2026-12-16');
+  assert.equal(formatSaleHistoryLocalDateTime(afternoonSale), '16/12/2026, 05:30 PM');
+  assert.equal(getSaleHistoryLocalDateYMD(afternoonSale), '2026-12-16');
 
-  // 2026-12-15 19:30 UTC === 2026-12-16 12:30 AM Asia/Karachi (next calendar day in PKT!)
-  const afterMidnightPktSale: SaleHistoryLikeRecord = {
-    createdAt: '2026-12-15T19:30:00.000Z',
+  const localAfterMidnight = new Date(2026, 11, 16, 0, 30, 0);
+  const afterMidnightSale: SaleHistoryLikeRecord = {
+    createdAt: localAfterMidnight.toISOString(),
+    saleDate: '2026-12-16',
+  };
+  assert.equal(formatSaleHistoryLocalDateTime(afterMidnightSale), '16/12/2026, 12:30 AM');
+  assert.equal(getSaleHistoryLocalDateYMD(afterMidnightSale), '2026-12-16');
+
+  const localBeforeMidnight = new Date(2026, 11, 15, 23, 59, 0);
+  const beforeMidnightSale: SaleHistoryLikeRecord = {
+    createdAt: localBeforeMidnight.toISOString(),
     saleDate: '2026-12-15',
   };
-  assert.equal(formatSaleHistoryKarachiDateTime(afterMidnightPktSale), '16/12/2026, 12:30 AM');
-  assert.equal(getSaleHistoryKarachiDateYMD(afterMidnightPktSale), '2026-12-16');
+  assert.equal(formatSaleHistoryLocalDateTime(beforeMidnightSale), '15/12/2026, 11:59 PM');
+  assert.equal(getSaleHistoryLocalDateYMD(beforeMidnightSale), '2026-12-15');
 
-  // 2026-12-15 18:59 UTC === 2026-12-15 11:59 PM Asia/Karachi
-  const beforeMidnightPktSale: SaleHistoryLikeRecord = {
-    createdAt: '2026-12-15T18:59:00.000Z',
-    saleDate: '2026-12-15',
-  };
-  assert.equal(formatSaleHistoryKarachiDateTime(beforeMidnightPktSale), '15/12/2026, 11:59 PM');
-  assert.equal(getSaleHistoryKarachiDateYMD(beforeMidnightPktSale), '2026-12-15');
-
-  // Firestore Timestamp-like object support
+  const localNineFifteen = new Date(2026, 11, 16, 9, 15, 0);
   const firestoreTsSale: SaleHistoryLikeRecord = {
     createdAt: {
-      seconds: Math.floor(new Date('2026-12-16T04:15:00.000Z').getTime() / 1000),
+      seconds: Math.floor(localNineFifteen.getTime() / 1000),
     },
   };
-  assert.equal(formatSaleHistoryKarachiDateTime(firestoreTsSale), '16/12/2026, 09:15 AM');
+  assert.equal(formatSaleHistoryLocalDateTime(firestoreTsSale), '16/12/2026, 09:15 AM');
 });
 
 test('2. Sale History Paid vs Unpaid Classification (Partial with Balance = Unpaid)', () => {
@@ -193,7 +193,7 @@ test('4. Sale History Service Avoids Composite Index Crash & 21st-Item Cursor Sk
 
   // Subshop UI uses normal subtle text instead of bold pill badge
   assert.ok(uiSrc.includes('text-[11px] font-normal text-slate-500'));
-  assert.ok(uiSrc.includes('formatSaleHistoryKarachiDateTime'));
+  assert.ok(uiSrc.includes('formatSaleHistoryLocalDateTime'));
 });
 
 test('5. Rough Bill Publisher -> Series -> Class Display & Filter-Aware Search', () => {

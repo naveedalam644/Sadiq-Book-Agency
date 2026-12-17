@@ -110,16 +110,16 @@ const backdatedSale = {
 assert.equal(getInvoiceBusinessDate(backdatedSale), '2026-11-25');
 console.log('[PASS] 6: Backdated Khata bills are preserved.');
 
-// 7. Newest valid invoice stays at the top above future-clock anomalies
+// 7. Newest valid invoice stays at the top strictly by canonical UTC creation timestamp
 const nowRefMs = localEvening.getTime();
 const sortedList = [
-  { invoiceNo: 'INV-20261130-0001', createdAt: new Date(nowRefMs + 3600_000).toISOString() },
   { invoiceNo: 'INV-20261129-0001', createdAt: new Date(nowRefMs - 600_000).toISOString() },
+  { invoiceNo: 'INV-20261130-0001', createdAt: new Date(nowRefMs + 3600_000).toISOString() },
   { invoiceNo: 'INV-20261129-0002', createdAt: new Date(nowRefMs - 60_000).toISOString() },
-].sort((a, b) => compareSalesNewestFirst(a, b, nowRefMs));
-assert.equal(sortedList[0].invoiceNo, 'INV-20261129-0002');
-assert.equal(sortedList[1].invoiceNo, 'INV-20261129-0001');
-assert.equal(sortedList[2].invoiceNo, 'INV-20261130-0001');
-console.log('[PASS] 7: Newly created invoices sort to the top above future-timestamped anomalies.');
+].sort((a, b) => compareSalesNewestFirst(a, b));
+assert.equal(sortedList[0].invoiceNo, 'INV-20261130-0001');
+assert.equal(sortedList[1].invoiceNo, 'INV-20261129-0002');
+assert.equal(sortedList[2].invoiceNo, 'INV-20261129-0001');
+console.log('[PASS] 7: Canonical UTC timestamp descending places newest invoice first regardless of local clock.');
 
 console.log(`\n=== ALL DEVICE LOCAL TIMEZONE CHECKS PASSED (TZ=${activeTZ}) ===`);

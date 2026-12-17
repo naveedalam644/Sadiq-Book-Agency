@@ -39,7 +39,7 @@ import { A4InvoiceModal } from '../components/pos/A4InvoiceModal';
 import { WhatsAppMessageModal } from '../components/common/WhatsAppMessageModal';
 import { buildInvoiceWhatsAppMessage, buildSalesReturnWhatsAppMessage } from '../utils/whatsappTemplates';
 import { compareSalesNewestFirst, formatDateTime12, formatInvoiceDisplay } from '../utils/formatters';
-import { formatSaleHistoryKarachiDateTime, isSaleUnpaidStatus } from '../utils/saleHistoryHelpers';
+import { formatSaleHistoryLocalDateTime, isSaleUnpaidStatus } from '../utils/saleHistoryHelpers';
 import { shouldShowItemDiscountPercentage, formatSaleItemDiscountPercent } from '../utils/invoiceDiscountDisplay';
 import { useAuth } from '../hooks/useAuth';
 
@@ -539,7 +539,7 @@ export const SalesHistory: React.FC = () => {
                         </div>
                       </td>
                       <td className="py-3 px-4 text-slate-600 font-medium whitespace-nowrap">
-                        {formatSaleHistoryKarachiDateTime(sale)}
+                        {formatSaleHistoryLocalDateTime(sale)}
                       </td>
                       <td className="py-3 px-4">
                         <div className="font-semibold text-slate-900">{sale.customerName}</div>
@@ -728,7 +728,7 @@ export const SalesHistory: React.FC = () => {
                 <div>
                   <span className="text-slate-500">Date & Time:</span>
                   <div className="font-semibold text-slate-800">
-                    {formatSaleHistoryKarachiDateTime(selectedSale)}
+                    {formatSaleHistoryLocalDateTime(selectedSale)}
                   </div>
                 </div>
                 <div>

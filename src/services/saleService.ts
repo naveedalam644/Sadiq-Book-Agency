@@ -32,10 +32,15 @@ import type {
 } from '../types/database';
 import { logAuditEvent } from './auditService';
 import { updateInventorySummaryDeltas } from './summaryService';
-import { calculateInvoiceDueDate } from './dueDateService';
+import { calculateInvoiceDueDate, getInvoiceDueStatus } from './dueDateService';
 import { syncCustomerPortal } from './customerPortalService';
-import { getBusinessTodayYMD } from '../utils/formatters';
+import { getBusinessTodayYMD, getInvoiceBusinessDate } from '../utils/formatters';
 import { reconcileItemBatchDepletions } from '../utils/invoiceEditHelpers';
+import {
+  computeWholesalerKhataInvoiceSummary,
+  isWholesalerOrSubshopSale,
+} from '../utils/khataInvoiceHelpers';
+import { computeUnifiedFifoAllocation } from '../utils/subAccountHelpers';
 import {
   getActiveBatchesForProducts,
   depleteFifoBatchesInTransaction,
@@ -485,18 +490,33 @@ export const processSaleTransaction = async (
   const safeSessionLockId = cleanSessionId.replace(/[^a-zA-Z0-9_-]/g, '_');
   const sessionLockRef = doc(db, 'settings', `invoice_session_${safeSessionLockId}`);
 
-  // Parallel pre-fetch: existing batches, session idempotency check, and atomic counter status
-  const [preloadedBatchesMap, existingSessionQuerySnap, preCounterSnap] = await Promise.all([
-    getActiveBatchesForProducts(uniqueProductIds),
-    getDocs(
-      query(
-        collection(db, 'sales'),
-        where('checkoutSessionId', '==', cleanSessionId),
-        limit(1)
-      )
-    ),
-    getDoc(counterRef),
-  ]);
+  const needsSubAccountPreKhata =
+    Boolean(input.customerId && input.customerId !== 'walk-in' && input.subAccountId) &&
+    isWholesalerOrSubshopSale({
+      customerType: input.customerType,
+      subAccountId: input.subAccountId,
+      subAccountName: input.subAccountName,
+    });
+
+  // Parallel pre-fetch: existing batches, session idempotency check, atomic counter status, and optional Subshop ledger history
+  const [preloadedBatchesMap, existingSessionQuerySnap, preCounterSnap, preSubSalesSnap, preSubLedgerSnap] =
+    await Promise.all([
+      getActiveBatchesForProducts(uniqueProductIds),
+      getDocs(
+        query(
+          collection(db, 'sales'),
+          where('checkoutSessionId', '==', cleanSessionId),
+          limit(1)
+        )
+      ),
+      getDoc(counterRef),
+      needsSubAccountPreKhata
+        ? getDocs(query(collection(db, 'sales'), where('customerId', '==', input.customerId)))
+        : Promise.resolve(null),
+      needsSubAccountPreKhata
+        ? getDocs(query(collection(db, 'customerLedger'), where('customerId', '==', input.customerId)))
+        : Promise.resolve(null),
+    ]);
 
   // Fast-path idempotent retry if this exact checkoutSessionId already created a sale
   if (!existingSessionQuerySnap.empty) {
@@ -996,6 +1016,64 @@ export const processSaleTransaction = async (
       }
     }
 
+    // Compute authoritative Previous Khata & Total Khata snapshots for Wholesaler / Subshop invoices
+    // strictly BEFORE modifying customerDoc.currentBalance, without altering current bill totals.
+    let khataSnapshotFields: { previousKhataBalance?: number; totalKhataBalance?: number } = {};
+    if (
+      customerDoc &&
+      isWholesalerOrSubshopSale({
+        customerType: input.customerType,
+        subAccountId: input.subAccountId,
+        subAccountName: input.subAccountName,
+      })
+    ) {
+      let resolvedPrevKhata = Math.round((Number(customerDoc.currentBalance) || 0) * 100) / 100;
+
+      if (input.subAccountId) {
+        const subSalesList: SaleDocument[] = preSubSalesSnap
+          ? preSubSalesSnap.docs.map((d) => ({ ...(d.data() as SaleDocument), id: d.id }))
+          : [];
+        const subLedgerList: CustomerLedgerDocument[] = preSubLedgerSnap
+          ? preSubLedgerSnap.docs.map((d) => ({ ...(d.data() as CustomerLedgerDocument), id: d.id }))
+          : [];
+
+        if (subSalesList.length > 0 || subLedgerList.length > 0) {
+          const { subAccountSummaries } = computeUnifiedFifoAllocation({
+            sales: subSalesList,
+            ledgerEntries: subLedgerList,
+            subAccounts: customerDoc.subAccounts || [],
+            customerBalance: Number(customerDoc.currentBalance) || 0,
+            getSaleBusinessDate: (s) => getInvoiceBusinessDate(s),
+            evaluateDueStatus: getInvoiceDueStatus,
+          });
+          const subSummary = subAccountSummaries.get(input.subAccountId);
+          if (subSummary) {
+            resolvedPrevKhata = subSummary.remainingDebt;
+          }
+        } else {
+          const matchedSub = customerDoc.subAccounts?.find((s) => s.id === input.subAccountId);
+          resolvedPrevKhata = Math.round((Number(matchedSub?.openingBalance) || 0) * 100) / 100;
+        }
+      }
+
+      const khataSummary = computeWholesalerKhataInvoiceSummary({
+        customerType: input.customerType,
+        subAccountId: input.subAccountId,
+        subAccountName: input.subAccountName,
+        previousKhataBalance: resolvedPrevKhata,
+        grandTotal,
+        paymentApplied,
+        balanceAddedToCredit,
+      });
+
+      if (khataSummary) {
+        khataSnapshotFields = {
+          previousKhataBalance: khataSummary.previousKhata,
+          totalKhataBalance: khataSummary.totalKhata,
+        };
+      }
+    }
+
     const saleDoc: SaleDocument = {
       id: invoiceNo,
       invoiceNo,
@@ -1016,6 +1094,7 @@ export const processSaleTransaction = async (
       changeReturned,
       paymentApplied,
       balanceAddedToCredit,
+      ...khataSnapshotFields,
       paymentStatus,
       paymentMethod: input.paymentMethod,
       operatorUserId: effectiveOperatorId,
@@ -1984,6 +2063,11 @@ export const updateSaleInvoiceTransaction = async (
       cashTendered: newCashTendered,
       changeReturned: newChangeReturned,
       balanceAddedToCredit: newRemainingBalance,
+      ...(typeof oldSale.previousKhataBalance === 'number'
+        ? {
+            totalKhataBalance: roundSaleMoney(oldSale.previousKhataBalance + newRemainingBalance),
+          }
+        : {}),
       paymentMethod: newPaymentMethod,
       paymentStatus: newPaymentStatus,
       updatedAt: now,

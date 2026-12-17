@@ -353,16 +353,18 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
       return;
     }
 
-    const selectedCategory = categories.find((c) => c.id === categoryId);
-    const categoryNameLower = (selectedCategory?.name || initialData?.categoryName || '').toLowerCase();
     const isNotebookOrRegister =
-      classification === 'notebook' ||
-      classification === 'register' ||
-      categoryNameLower.includes('notebook') ||
-      categoryNameLower.includes('register');
+      classification === 'notebook' || classification === 'register';
+    const resolvedCatObj = isNotebookOrRegister
+      ? (categories.find((c) => c.id === (initialData?.categoryId || categoryId)) ||
+         categories.find((c) => c.name.toLowerCase().includes(classification)) ||
+         categories.find((c) => c.name.toLowerCase().includes('notebook')) ||
+         categories[0])
+      : categories.find((c) => c.id === categoryId);
+    const resolvedCategoryId = resolvedCatObj?.id || categoryId || 'cat_general';
 
-    // Cross-publisher series validation gate (strictly for books)
-    if (!isNotebookOrRegister && selectedSeriesId) {
+    // Cross-publisher series validation gate
+    if (selectedSeriesId) {
       if (!selectedPublisherId) {
         setFormError('A series cannot be assigned without selecting a publisher.');
         return;
@@ -409,16 +411,16 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
       barcode: barcode.trim() || undefined,
       qrCode: qrCode.trim() || undefined,
       classification,
-      categoryId,
-      categoryName: selectedCategory ? selectedCategory.name : '',
-      publisherId: isNotebookOrRegister ? undefined : (selectedPublisherId || undefined),
-      publisherName: isNotebookOrRegister ? undefined : (publisherName.trim() || undefined),
-      seriesId: isNotebookOrRegister ? undefined : (selectedSeriesId || undefined),
-      seriesName: isNotebookOrRegister ? undefined : (seriesName.trim() || undefined),
+      categoryId: resolvedCategoryId,
+      categoryName: resolvedCatObj ? resolvedCatObj.name : (initialData?.categoryName || ''),
+      publisherId: selectedPublisherId || undefined,
+      publisherName: publisherName.trim() || undefined,
+      seriesId: selectedSeriesId || undefined,
+      seriesName: seriesName.trim() || undefined,
       notebookSize: isNotebookOrRegister ? (notebookSize.trim() || undefined) : undefined,
       notebookSheets: isNotebookOrRegister ? (notebookSheets.trim() || undefined) : undefined,
       notebookGrammage: isNotebookOrRegister ? (notebookGrammage.trim() || undefined) : undefined,
-      authorOrPublisher: authorOrPublisher.trim() || (isNotebookOrRegister ? '' : (publisherName.trim() || '')),
+      authorOrPublisher: authorOrPublisher.trim() || publisherName.trim() || '',
       edition: edition.trim(),
       targetClass: targetClass.trim() || undefined,
       className: targetClass.trim() || undefined,
@@ -444,14 +446,8 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
     }
   };
 
-  // Classification and category check
-  const selectedCategory = categories.find((c) => c.id === categoryId);
-  const categoryNameLower = (selectedCategory?.name || initialData?.categoryName || '').toLowerCase();
   const isNotebookOrRegister =
-    classification === 'notebook' ||
-    classification === 'register' ||
-    categoryNameLower.includes('notebook') ||
-    categoryNameLower.includes('register');
+    classification === 'notebook' || classification === 'register';
 
   return (
     <Modal
@@ -507,8 +503,8 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
           </div>
         )}
 
-        {/* Classification & Category */}
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+        {/* Classification & Category (Category hidden for Notebook/Register) */}
+        <div className={`grid grid-cols-1 ${isNotebookOrRegister ? '' : 'sm:grid-cols-2'} gap-4`}>
           <Select
             label="Item Classification"
             value={classification}
@@ -523,16 +519,18 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
             required
           />
 
-          <Select
-            label="Category"
-            value={categoryId}
-            onChange={(e) => setCategoryId(e.target.value)}
-            options={categories.map((c) => ({
-              value: c.id,
-              label: c.name,
-            }))}
-            required
-          />
+          {!isNotebookOrRegister && (
+            <Select
+              label="Category"
+              value={categoryId}
+              onChange={(e) => setCategoryId(e.target.value)}
+              options={categories.map((c) => ({
+                value: c.id,
+                label: c.name,
+              }))}
+              required
+            />
+          )}
         </div>
 
         {/* Title */}
@@ -643,7 +641,7 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
           </div>
         </div>
 
-        {/* Notebook & Register Direct Specifications (Size, Sheets, Grammage) */}
+        {/* Notebook & Register Direct Specifications (Sheets Count + Publisher & Series) */}
         {isNotebookOrRegister ? (
           <div className="p-3.5 bg-amber-50/50 border border-amber-200/80 rounded-xl space-y-3">
             <div className="flex items-center justify-between">
@@ -652,29 +650,59 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
                 Notebook & Register Specifications
               </span>
               <span className="text-[11px] text-amber-800 font-medium">
-                Enter size, sheets count, and paper grammage directly
+                Select Publisher, Series &amp; Sheets Count
               </span>
             </div>
 
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-              {/* Direct Writeable Size */}
+              {/* Publisher Dropdown */}
               <div>
-                <Input
-                  label="Size"
-                  placeholder="e.g. A4, A5, Foolscap, Large"
-                  value={notebookSize}
-                  onChange={(e) => setNotebookSize(e.target.value)}
-                  list="notebook-size-suggestions"
-                />
-                <datalist id="notebook-size-suggestions">
-                  <option value="A4" />
-                  <option value="A5" />
-                  <option value="Foolscap" />
-                  <option value="Small" />
-                  <option value="Large" />
-                  <option value="Executive" />
-                  <option value="B5" />
-                </datalist>
+                <label className="block text-xs font-semibold text-slate-700 mb-1">
+                  Publisher
+                </label>
+                <select
+                  value={selectedPublisherId}
+                  onChange={(e) => handlePublisherChange(e.target.value)}
+                  className="w-full px-3 py-2 text-xs bg-white border border-slate-300 rounded-lg focus:ring-1 focus:ring-[#071F49] outline-none"
+                >
+                  <option value="">-- Select Publisher --</option>
+                  {publishersList.map((pub) => (
+                    <option key={pub.id} value={pub.id}>
+                      {pub.name}
+                    </option>
+                  ))}
+                  {publisherName && !publishersList.some((p) => p.id === selectedPublisherId) && (
+                    <option value={selectedPublisherId || 'legacy'}>
+                      {publisherName} (Legacy Record)
+                    </option>
+                  )}
+                </select>
+              </div>
+
+              {/* Series Dropdown */}
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1">
+                  Series
+                </label>
+                <select
+                  value={selectedSeriesId}
+                  onChange={(e) => handleSeriesChange(e.target.value)}
+                  disabled={!selectedPublisherId}
+                  className="w-full px-3 py-2 text-xs bg-white border border-slate-300 rounded-lg focus:ring-1 focus:ring-[#071F49] outline-none disabled:bg-slate-100 disabled:text-slate-400 cursor-pointer disabled:cursor-not-allowed"
+                >
+                  <option value="">
+                    {!selectedPublisherId
+                      ? '-- Select a publisher first --'
+                      : seriesList.length === 0
+                      ? '-- No series configured for this publisher --'
+                      : '-- Select Series (Optional) --'}
+                  </option>
+                  {seriesList.map((ser) => (
+                    <option key={ser.id} value={ser.id}>
+                      {ser.name}
+                    </option>
+                  ))}
+                </select>
               </div>
 
               {/* Direct Writeable Sheet Count */}
@@ -696,25 +724,6 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
                   <option value="200" />
                   <option value="240" />
                   <option value="300" />
-                </datalist>
-              </div>
-
-              {/* Direct Writeable Grammage */}
-              <div>
-                <Input
-                  label="Grammage (GSM)"
-                  placeholder="e.g. 60 GSM, 70 GSM, 80 GSM"
-                  value={notebookGrammage}
-                  onChange={(e) => setNotebookGrammage(e.target.value)}
-                  list="notebook-grammage-suggestions"
-                />
-                <datalist id="notebook-grammage-suggestions">
-                  <option value="60 GSM" />
-                  <option value="68 GSM" />
-                  <option value="70 GSM" />
-                  <option value="75 GSM" />
-                  <option value="80 GSM" />
-                  <option value="90 GSM" />
                 </datalist>
               </div>
             </div>
@@ -870,46 +879,40 @@ export const ProductFormModal: React.FC<ProductFormModalProps> = ({
           </div>
         )}
 
-        {/* Author / Brand & Edition / Ruling */}
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-          <Input
-            label={
-              classification === 'book'
-                ? 'Author (Optional)'
-                : isNotebookOrRegister
-                ? 'Brand / Manufacturer'
-                : 'Brand / Manufacturer'
-            }
-            placeholder={
-              classification === 'book'
-                ? 'e.g. Dr. Tariq / Sir David'
-                : isNotebookOrRegister
-                ? 'e.g. Deer / Dollar / SBA'
-                : 'e.g. Deer / Dollar / Piano'
-            }
-            value={authorOrPublisher}
-            onChange={(e) => setAuthorOrPublisher(e.target.value)}
-          />
+        {/* Author / Brand & Edition / Ruling (hidden for Notebook & Register) */}
+        {!isNotebookOrRegister && (
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+            <Input
+              label={
+                classification === 'book'
+                  ? 'Author (Optional)'
+                  : 'Brand / Manufacturer'
+              }
+              placeholder={
+                classification === 'book'
+                  ? 'e.g. Dr. Tariq / Sir David'
+                  : 'e.g. Deer / Dollar / Piano'
+              }
+              value={authorOrPublisher}
+              onChange={(e) => setAuthorOrPublisher(e.target.value)}
+            />
 
-          <Input
-            label={
-              classification === 'book'
-                ? 'Edition / Class'
-                : isNotebookOrRegister
-                ? 'Ruling / Pattern (Optional)'
-                : 'Size / Specification'
-            }
-            placeholder={
-              classification === 'book'
-                ? 'e.g. 2026 Edition / Class 9'
-                : isNotebookOrRegister
-                ? 'e.g. Single Line / Four Line / Plain'
-                : 'e.g. 160 Pages Ruled / Box of 12'
-            }
-            value={edition}
-            onChange={(e) => setEdition(e.target.value)}
-          />
-        </div>
+            <Input
+              label={
+                classification === 'book'
+                  ? 'Edition / Class'
+                  : 'Size / Specification'
+              }
+              placeholder={
+                classification === 'book'
+                  ? 'e.g. 2026 Edition / Class 9'
+                  : 'e.g. 160 Pages Ruled / Box of 12'
+              }
+              value={edition}
+              onChange={(e) => setEdition(e.target.value)}
+            />
+          </div>
+        )}
 
         {/* Dynamic Pricing Section: Books (MRP + Publisher Disc %) vs Notebooks/Stationery (Purchase Price + Customer Sale Rates) */}
         {classification === 'book' ? (

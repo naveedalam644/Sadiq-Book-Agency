@@ -2,8 +2,10 @@ import React, { useState, useEffect } from 'react';
 import { createPortal } from 'react-dom';
 import { Printer, X, FileText, Phone, MapPin, Check, Receipt, Download } from 'lucide-react';
 import type { SaleDocument, CustomerDocument } from '../../types/database';
-import { formatDate, amountToWords, formatInvoiceDisplay, getInvoiceBusinessDate } from '../../utils/formatters';
+import { formatDate, amountToWords, formatInvoiceDisplay } from '../../utils/formatters';
+import { formatSaleHistoryLocalDateTime } from '../../utils/saleHistoryHelpers';
 import { shouldShowItemDiscountPercentage, formatSaleItemDiscountPercent } from '../../utils/invoiceDiscountDisplay';
+import { computeWholesalerKhataInvoiceSummary } from '../../utils/khataInvoiceHelpers';
 import { WhatsAppMessageModal } from '../common/WhatsAppMessageModal';
 import { WhatsAppIcon } from '../common/WhatsAppIcon';
 import { buildInvoiceWhatsAppMessage } from '../../utils/whatsappTemplates';
@@ -84,6 +86,19 @@ export const A4InvoiceModal: React.FC<A4InvoiceModalProps> = ({
   };
 
   const isCreditSale = sale.paymentMethod === 'credit' || (sale.balanceAddedToCredit || 0) > 0;
+  const khataSummary = computeWholesalerKhataInvoiceSummary({
+    customerType: sale.customerType,
+    subAccountId: sale.subAccountId,
+    subAccountName: sale.subAccountName,
+    previousKhataBalance: sale.previousKhataBalance,
+    fallbackCurrentCustomerBalance:
+      !sale.subAccountId && typeof customerData?.currentBalance === 'number'
+        ? customerData.currentBalance
+        : undefined,
+    grandTotal: sale.grandTotal,
+    paymentApplied: sale.paymentApplied,
+    balanceAddedToCredit: sale.balanceAddedToCredit,
+  });
   const totalQuantity = sale.items.reduce((sum, item) => sum + (Number(item.quantity) || 0), 0);
   const formattedInvoiceNo = formatInvoiceDisplay(sale.invoiceNo);
   const showItemDiscountCol = shouldShowItemDiscountPercentage(sale);
@@ -232,7 +247,7 @@ export const A4InvoiceModal: React.FC<A4InvoiceModalProps> = ({
                 </div>
                 <div className="flex justify-between">
                   <span className="font-bold">Date:</span>
-                  <span className="font-bold">{formatDate(getInvoiceBusinessDate(sale))}</span>
+                  <span className="font-bold">{formatSaleHistoryLocalDateTime(sale)}</span>
                 </div>
                 <div className="flex justify-between">
                   <span className="font-bold">Customer:</span>
@@ -395,7 +410,7 @@ export const A4InvoiceModal: React.FC<A4InvoiceModalProps> = ({
                         Rs. {(sale.balanceAddedToCredit || 0).toFixed(2)}
                       </span>
                     </div>
-                    {customerData && typeof customerData.currentBalance === 'number' && (
+                    {!khataSummary && customerData && typeof customerData.currentBalance === 'number' && (
                       <div className="flex justify-between text-[11px] font-bold">
                         <span>Current Khata Balance:</span>
                         <span className="font-mono font-black">
@@ -410,6 +425,28 @@ export const A4InvoiceModal: React.FC<A4InvoiceModalProps> = ({
                       </div>
                     )}
                   </>
+                )}
+                {khataSummary && (
+                  <div className="border-t-2 border-dashed border-black pt-1.5 mt-1.5 space-y-0.5 text-[11px] text-black">
+                    <div className="flex justify-between font-bold">
+                      <span>Previous Khata:</span>
+                      <span className="font-mono">PKR {khataSummary.previousKhata.toFixed(2)}</span>
+                    </div>
+                    <div className="flex justify-between font-bold">
+                      <span>Current Bill:</span>
+                      <span className="font-mono">PKR {khataSummary.currentBill.toFixed(2)}</span>
+                    </div>
+                    {khataSummary.paidAmount > 0 && (
+                      <div className="flex justify-between font-bold">
+                        <span>Paid Amount:</span>
+                        <span className="font-mono">-PKR {khataSummary.paidAmount.toFixed(2)}</span>
+                      </div>
+                    )}
+                    <div className="flex justify-between font-black text-xs border-t border-black pt-0.5">
+                      <span>Total Khata:</span>
+                      <span className="font-mono">PKR {khataSummary.totalKhata.toFixed(2)}</span>
+                    </div>
+                  </div>
                 )}
               </div>
 
@@ -531,7 +568,7 @@ export const A4InvoiceModal: React.FC<A4InvoiceModalProps> = ({
                     </div>
                     <div className="flex justify-between items-center">
                       <span className="font-bold text-slate-700">Date:</span>
-                      <span className="font-mono text-black">{formatDate(getInvoiceBusinessDate(sale))}</span>
+                      <span className="font-mono text-black">{formatSaleHistoryLocalDateTime(sale)}</span>
                     </div>
                     <div className="flex justify-between items-center">
                       <span className="font-bold text-slate-700">Payment Terms:</span>
@@ -725,6 +762,36 @@ export const A4InvoiceModal: React.FC<A4InvoiceModalProps> = ({
                         PKR {sale.balanceAddedToCredit.toFixed(2)}
                       </span>
                     </div>
+                  )}
+                  {khataSummary && (
+                    <>
+                      <div className="flex justify-between py-1.5 px-3 print:py-1 print:px-2 bg-amber-50/60 print:bg-white border-t-2 border-black">
+                        <span className="font-bold text-slate-800">Previous Khata:</span>
+                        <span className="font-mono font-bold text-black">
+                          PKR {khataSummary.previousKhata.toFixed(2)}
+                        </span>
+                      </div>
+                      <div className="flex justify-between py-1.5 px-3 print:py-1 print:px-2 bg-amber-50/60 print:bg-white">
+                        <span className="font-bold text-slate-800">Current Bill:</span>
+                        <span className="font-mono font-bold text-black">
+                          PKR {khataSummary.currentBill.toFixed(2)}
+                        </span>
+                      </div>
+                      {khataSummary.paidAmount > 0 && (
+                        <div className="flex justify-between py-1.5 px-3 print:py-1 print:px-2 bg-emerald-50/70 print:bg-white text-emerald-900">
+                          <span className="font-bold">Less Paid Now:</span>
+                          <span className="font-mono font-bold">
+                            -PKR {khataSummary.paidAmount.toFixed(2)}
+                          </span>
+                        </div>
+                      )}
+                      <div className="flex justify-between py-2 px-3 print:py-1.5 print:px-2 bg-slate-100 print:bg-slate-200 font-black text-sm border-t-2 border-black">
+                        <span className="text-black">Total Khata:</span>
+                        <span className="font-mono text-black">
+                          PKR {khataSummary.totalKhata.toFixed(2)}
+                        </span>
+                      </div>
+                    </>
                   )}
                 </div>
               </div>

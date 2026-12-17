@@ -1,6 +1,7 @@
 import type { SaleDocument } from '../types/database';
 import { formatDate, formatCurrency, formatInvoiceDisplay, getInvoiceBusinessDate } from './formatters.ts';
 import { shouldShowItemDiscountPercentage, formatSaleItemDiscountPercent } from './invoiceDiscountDisplay.ts';
+import { computeWholesalerKhataInvoiceSummary } from './khataInvoiceHelpers.ts';
 import { STORE_CONTACT_DETAILS } from './whatsappTemplates.ts';
 
 /**
@@ -219,17 +220,30 @@ export function generateInvoicePdfRaw(sale: SaleDocument): string {
     y -= 15;
   });
 
-  // Summary box needs at least 150 points (summary + footer notes)
-  if (y < 155) {
+  const khataSummary = computeWholesalerKhataInvoiceSummary({
+    customerType: sale.customerType,
+    subAccountId: sale.subAccountId,
+    subAccountName: sale.subAccountName,
+    previousKhataBalance: sale.previousKhataBalance,
+    grandTotal: sale.grandTotal,
+    paymentApplied: sale.paymentApplied,
+    balanceAddedToCredit: sale.balanceAddedToCredit,
+  });
+
+  // Summary box needs extra height when Previous/Total Khata lines are rendered
+  const summaryMinY = khataSummary ? 210 : 155;
+  if (y < summaryMinY) {
     y = startPage(false);
   }
 
   // Position Summary Box
   y = Math.min(y - 10, 720);
+  const summaryBoxHeight = khataSummary ? (khataSummary.paidAmount > 0 ? 155 : 140) : 95;
+  const summaryBoxBottom = y - (summaryBoxHeight - 10);
   currentLines.push('0.97 0.97 0.97 rg');
-  currentLines.push(`320 ${y - 85} 235 95 re f`);
+  currentLines.push(`320 ${summaryBoxBottom} 235 ${summaryBoxHeight} re f`);
   currentLines.push('0.027 0.122 0.286 RG');
-  currentLines.push(`320 ${y - 85} 235 95 re s`);
+  currentLines.push(`320 ${summaryBoxBottom} 235 ${summaryBoxHeight} re s`);
 
   const subtotalStr = formatCurrency(sale.subtotal);
   const discountStr = formatCurrency(sale.totalDiscount);
@@ -255,6 +269,20 @@ export function generateInvoicePdfRaw(sale: SaleDocument): string {
   } else {
     currentLines.push('0.1 0.6 0.2 rg'); // Green
     currentLines.push(`BT /F1 9.5 Tf 330 ${sy} Td (Balance Owed:) Tj 460 ${sy} Td (PKR 0.00) Tj ET`);
+  }
+  if (khataSummary) {
+    sy -= 15;
+    currentLines.push('0.1 0.1 0.1 rg');
+    currentLines.push(`BT /F2 9 Tf 330 ${sy} Td (Previous Khata:) Tj 460 ${sy} Td (${escapePdfText(formatCurrency(khataSummary.previousKhata))}) Tj ET`);
+    sy -= 14;
+    currentLines.push(`BT /F2 9 Tf 330 ${sy} Td (Current Bill:) Tj 460 ${sy} Td (${escapePdfText(formatCurrency(khataSummary.currentBill))}) Tj ET`);
+    if (khataSummary.paidAmount > 0) {
+      sy -= 14;
+      currentLines.push(`BT /F2 9 Tf 330 ${sy} Td (Paid Now:) Tj 460 ${sy} Td (-${escapePdfText(formatCurrency(khataSummary.paidAmount))}) Tj ET`);
+    }
+    sy -= 15;
+    currentLines.push('0.027 0.122 0.286 rg');
+    currentLines.push(`BT /F1 10 Tf 330 ${sy} Td (Total Khata:) Tj 460 ${sy} Td (${escapePdfText(formatCurrency(khataSummary.totalKhata))}) Tj ET`);
   }
 
   // Footer notes

@@ -46,26 +46,24 @@ export const parseSafeTimestamp = (val: any): number => {
 };
 
 /**
- * Deterministic newest-first comparator for sales invoices.
- * Any record with a future timestamp (> now + 60s, e.g. from a misconfigured device clock)
- * is placed after valid current/past invoices so newly created invoices always appear at the top.
+ * Deterministic newest-first comparator for sales invoices across all devices.
+ * Sorts strictly by canonical UTC creation timestamp descending (never relying on
+ * the local device's Date.now() clock), with numeric-aware invoiceNo/id tie-breaker.
  */
 export const compareSalesNewestFirst = (
-  a: { createdAt?: unknown; invoiceNo?: string },
-  b: { createdAt?: unknown; invoiceNo?: string },
-  nowMs: number = Date.now()
+  a: { id?: string; createdAt?: unknown; sessionCreatedAt?: unknown; invoiceNo?: string },
+  b: { id?: string; createdAt?: unknown; sessionCreatedAt?: unknown; invoiceNo?: string }
 ): number => {
-  const tA = parseSafeTimestamp(a.createdAt);
-  const tB = parseSafeTimestamp(b.createdAt);
-  const toleranceMs = 60_000;
-  const isFutureA = tA > nowMs + toleranceMs;
-  const isFutureB = tB > nowMs + toleranceMs;
-
-  if (isFutureA !== isFutureB) {
-    return isFutureA ? 1 : -1;
-  }
+  const tA = parseSafeTimestamp(a.createdAt || a.sessionCreatedAt);
+  const tB = parseSafeTimestamp(b.createdAt || b.sessionCreatedAt);
   if (tB !== tA) return tB - tA;
-  return (b.invoiceNo || '').localeCompare(a.invoiceNo || '');
+
+  const keyA = a.invoiceNo || a.id || '';
+  const keyB = b.invoiceNo || b.id || '';
+  const invCmp = keyB.localeCompare(keyA, undefined, { numeric: true, sensitivity: 'base' });
+  if (invCmp !== 0) return invCmp;
+
+  return (b.id || '').localeCompare(a.id || '');
 };
 
 /**

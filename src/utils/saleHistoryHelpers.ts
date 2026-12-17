@@ -1,14 +1,9 @@
 /**
- * Sale History specific helpers for Asia/Karachi display & filtering,
- * Paid/Unpaid classification, and AND-filter matching.
- *
- * Intentionally isolated from global formatters.ts so POS and other modules
- * continue using device-local timezone behavior unchanged.
+ * Sale History & Invoice display helpers using each device's own local timezone,
+ * 12-hour clock formatting, Paid/Unpaid classification, and AND-filter matching.
  */
 
 import { formatInvoiceDisplay } from './formatters';
-
-export const SALE_HISTORY_TIMEZONE = 'Asia/Karachi';
 
 export interface SaleHistoryFilterCriteria {
   searchTerm?: string;
@@ -84,38 +79,48 @@ export function resolveSaleHistoryTimestampDate(val: unknown): Date | null {
 }
 
 /**
- * Extracts `YYYY-MM-DD` in `Asia/Karachi` from a `Date` using formatToParts
- * so OS/locale differences cannot alter the ordering or padding.
+ * Formats a `Date` to `YYYY-MM-DD` in the current device's local timezone.
  */
-export function formatDateToKarachiYMD(date: Date): string {
-  const parts = new Intl.DateTimeFormat('en-US', {
-    timeZone: SALE_HISTORY_TIMEZONE,
-    year: 'numeric',
-    month: '2-digit',
-    day: '2-digit',
-  }).formatToParts(date);
+export function formatDateToLocalYMD(date: Date): string {
+  const year = date.getFullYear();
+  const month = String(date.getMonth() + 1).padStart(2, '0');
+  const day = String(date.getDate()).padStart(2, '0');
+  return `${year}-${month}-${day}`;
+}
 
-  const map: Record<string, string> = {};
-  for (const part of parts) {
-    if (part.type !== 'literal') {
-      map[part.type] = part.value;
-    }
+function resolveBackdatedSaleDateYMD(sale: SaleHistoryLikeRecord, tsDate: Date | null): string | null {
+  if (typeof sale.saleDate !== 'string') return null;
+  const trimmed = sale.saleDate.trim();
+  if (!YYYY_MM_DD_RE.test(trimmed)) return null;
+  if (!tsDate) return trimmed;
+
+  const [y, m, d] = trimmed.split('-').map(Number);
+  const saleUtcDayMs = Date.UTC(y, m - 1, d);
+  const createdUtcDayMs = Date.UTC(tsDate.getUTCFullYear(), tsDate.getUTCMonth(), tsDate.getUTCDate());
+  // If saleDate differs from creation UTC calendar date by >= 2 days, treat as an explicit backdated entry.
+  if (Math.abs(saleUtcDayMs - createdUtcDayMs) >= 2 * 86_400_000) {
+    return trimmed;
   }
-  return `${map.year}-${map.month}-${map.day}`;
+  return null;
 }
 
 /**
- * Returns the canonical `Asia/Karachi` calendar date (`YYYY-MM-DD`) for a Sale
- * History record so date filtering always matches the date shown in the table.
+ * Returns the canonical device-local calendar date (`YYYY-MM-DD`) for a Sale record
+ * so date filtering matches what the current device renders.
  */
-export function getSaleHistoryKarachiDateYMD(sale: SaleHistoryLikeRecord): string {
+export function getSaleHistoryLocalDateYMD(sale: SaleHistoryLikeRecord): string {
   const tsDate =
     resolveSaleHistoryTimestampDate(sale.createdAt) ??
     resolveSaleHistoryTimestampDate(sale.sessionCreatedAt) ??
     resolveSaleHistoryTimestampDate(sale.saleDate);
 
+  const backdated = resolveBackdatedSaleDateYMD(sale, tsDate);
+  if (backdated) {
+    return backdated;
+  }
+
   if (tsDate) {
-    return formatDateToKarachiYMD(tsDate);
+    return formatDateToLocalYMD(tsDate);
   }
 
   if (typeof sale.saleDate === 'string') {
@@ -133,37 +138,38 @@ export function getSaleHistoryKarachiDateYMD(sale: SaleHistoryLikeRecord): strin
 }
 
 /**
- * Formats Sale History Date & Time strictly in `Asia/Karachi` (UTC+05:00)
- * using 12-hour clock (`DD/MM/YYYY, hh:mm AM/PM`, e.g. `16/12/2026, 05:30 PM`).
+ * Formats invoice Date & Time dynamically in the current device's local timezone
+ * using a 12-hour clock with AM/PM (`DD/MM/YYYY, hh:mm AM/PM`, e.g. `17/12/2026, 05:19 PM`).
  */
-export function formatSaleHistoryKarachiDateTime(sale: SaleHistoryLikeRecord): string {
+export function formatSaleHistoryLocalDateTime(sale: SaleHistoryLikeRecord): string {
   const tsDate =
     resolveSaleHistoryTimestampDate(sale.createdAt) ??
     resolveSaleHistoryTimestampDate(sale.sessionCreatedAt) ??
     resolveSaleHistoryTimestampDate(sale.saleDate);
 
-  if (tsDate) {
-    const parts = new Intl.DateTimeFormat('en-US', {
-      timeZone: SALE_HISTORY_TIMEZONE,
-      day: '2-digit',
-      month: '2-digit',
-      year: 'numeric',
-      hour: '2-digit',
-      minute: '2-digit',
-      hour12: true,
-    }).formatToParts(tsDate);
+  const backdated = resolveBackdatedSaleDateYMD(sale, tsDate);
 
-    const map: Record<string, string> = {};
-    for (const part of parts) {
-      if (part.type !== 'literal') {
-        map[part.type] = part.value;
-      }
-    }
-    const dayPeriod = (map.dayPeriod || '').toUpperCase();
-    return `${map.day}/${map.month}/${map.year}, ${map.hour}:${map.minute} ${dayPeriod}`.trim();
+  if (tsDate) {
+    const day = backdated
+      ? backdated.slice(8, 10)
+      : String(tsDate.getDate()).padStart(2, '0');
+    const month = backdated
+      ? backdated.slice(5, 7)
+      : String(tsDate.getMonth() + 1).padStart(2, '0');
+    const year = backdated
+      ? backdated.slice(0, 4)
+      : String(tsDate.getFullYear());
+
+    const hours24 = tsDate.getHours();
+    const ampm = hours24 >= 12 ? 'PM' : 'AM';
+    const hours12 = hours24 % 12 || 12;
+    const hh = String(hours12).padStart(2, '0');
+    const mm = String(tsDate.getMinutes()).padStart(2, '0');
+
+    return `${day}/${month}/${year}, ${hh}:${mm} ${ampm}`;
   }
 
-  const fallbackYmd = getSaleHistoryKarachiDateYMD(sale);
+  const fallbackYmd = getSaleHistoryLocalDateYMD(sale);
   const match = fallbackYmd.match(YYYY_MM_DD_RE);
   if (match) {
     return `${match[3]}/${match[2]}/${match[1]}`;
@@ -226,7 +232,7 @@ function normalizeFilterYMD(raw?: string): string {
   const trimmed = raw.trim();
   if (YYYY_MM_DD_RE.test(trimmed)) return trimmed;
   const parsed = resolveSaleHistoryTimestampDate(trimmed);
-  return parsed ? formatDateToKarachiYMD(parsed) : '';
+  return parsed ? formatDateToLocalYMD(parsed) : '';
 }
 
 /**
@@ -271,7 +277,7 @@ export function matchesSaleHistoryFilters(
     [startYMD, endYMD] = [endYMD, startYMD];
   }
   if (startYMD || endYMD) {
-    const saleYMD = getSaleHistoryKarachiDateYMD(sale);
+    const saleYMD = getSaleHistoryLocalDateYMD(sale);
     if (!saleYMD) return false;
     if (startYMD && saleYMD < startYMD) return false;
     if (endYMD && saleYMD > endYMD) return false;

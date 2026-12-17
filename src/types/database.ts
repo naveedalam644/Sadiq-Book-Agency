@@ -389,6 +389,8 @@ export interface SaleDocument {
   changeReturned: number; // Physical change handed back
   paymentApplied: number; // Net cash recorded into store register
   balanceAddedToCredit: number; // Remaining debt posted to customer Khata
+  previousKhataBalance?: number; // Wholesaler/Subshop Khata balance before this invoice
+  totalKhataBalance?: number; // Wholesaler/Subshop Khata balance after this invoice
   paymentStatus: 'paid' | 'partial' | 'unpaid';
   paymentMethod: 'cash' | 'bank_transfer' | 'credit';
   operatorUserId: string;
