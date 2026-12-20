@@ -23,6 +23,7 @@ export interface SaleHistoryLikeRecord {
   terminalId?: string;
   saleDate?: unknown;
   createdAt?: unknown;
+  serverCreatedAt?: unknown;
   sessionCreatedAt?: unknown;
   paymentStatus?: string;
   paymentMethod?: string;
@@ -104,15 +105,26 @@ function resolveBackdatedSaleDateYMD(sale: SaleHistoryLikeRecord, tsDate: Date |
   return null;
 }
 
+function resolveAuthoritativeSaleTimestampDate(sale: SaleHistoryLikeRecord): Date | null {
+  const createdDate = resolveSaleHistoryTimestampDate(sale.createdAt);
+  const serverDate = resolveSaleHistoryTimestampDate(sale.serverCreatedAt);
+  if (serverDate && (!createdDate || Math.abs(createdDate.getTime() - serverDate.getTime()) > 60_000)) {
+    return serverDate;
+  }
+  return (
+    createdDate ??
+    serverDate ??
+    resolveSaleHistoryTimestampDate(sale.sessionCreatedAt) ??
+    resolveSaleHistoryTimestampDate(sale.saleDate)
+  );
+}
+
 /**
  * Returns the canonical device-local calendar date (`YYYY-MM-DD`) for a Sale record
  * so date filtering matches what the current device renders.
  */
 export function getSaleHistoryLocalDateYMD(sale: SaleHistoryLikeRecord): string {
-  const tsDate =
-    resolveSaleHistoryTimestampDate(sale.createdAt) ??
-    resolveSaleHistoryTimestampDate(sale.sessionCreatedAt) ??
-    resolveSaleHistoryTimestampDate(sale.saleDate);
+  const tsDate = resolveAuthoritativeSaleTimestampDate(sale);
 
   const backdated = resolveBackdatedSaleDateYMD(sale, tsDate);
   if (backdated) {
@@ -142,10 +154,7 @@ export function getSaleHistoryLocalDateYMD(sale: SaleHistoryLikeRecord): string 
  * using a 12-hour clock with AM/PM (`DD/MM/YYYY, hh:mm AM/PM`, e.g. `17/12/2026, 05:19 PM`).
  */
 export function formatSaleHistoryLocalDateTime(sale: SaleHistoryLikeRecord): string {
-  const tsDate =
-    resolveSaleHistoryTimestampDate(sale.createdAt) ??
-    resolveSaleHistoryTimestampDate(sale.sessionCreatedAt) ??
-    resolveSaleHistoryTimestampDate(sale.saleDate);
+  const tsDate = resolveAuthoritativeSaleTimestampDate(sale);
 
   const backdated = resolveBackdatedSaleDateYMD(sale, tsDate);
 

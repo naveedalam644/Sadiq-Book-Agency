@@ -16,6 +16,7 @@ import {
 } from '../utils/posImprovementsHelpers';
 import { resolveEffectivePrice } from '../services/discountService';
 import { getBusinessTodayYMD } from '../utils/formatters';
+import { getSyncedNow } from '../utils/serverClock';
 import {
   getOrCreateCheckoutSession,
   createCheckoutSession,
@@ -347,18 +348,20 @@ export const usePOSCart = (options: UsePOSCartOptions = {}) => {
           parsed.session.terminalId.toUpperCase() === cleanTerm
         ) {
           const match = parsed.session.checkoutSessionId.match(/^(?:CS|SESS)-([0-9]{6})-/i);
-          const now = new Date();
+          const now = getSyncedNow();
           const todayDateStr = getBusinessTodayYMD(now);
           const [yearStr, monthStr, dayStr] = todayDateStr.split('-');
           const todayYYMMDD = `${yearStr.slice(-2)}${monthStr}${dayStr}`;
 
+          const sessionMs = Date.parse(parsed.session.sessionCreatedAt);
+          const notFutureSkewed = !isNaN(sessionMs) && sessionMs <= now.getTime() + 5 * 60_000;
           const sessionCreatedDateStr = parsed.session.sessionCreatedAt
             ? getBusinessTodayYMD(new Date(parsed.session.sessionCreatedAt))
             : '';
           const [cYear, cMonth, cDay] = (sessionCreatedDateStr || '').split('-');
           const sessionCreatedYYMMDD = `${(cYear || '').slice(-2)}${cMonth || ''}${cDay || ''}`;
 
-          if (match && match[1] === todayYYMMDD && sessionCreatedYYMMDD === todayYYMMDD) {
+          if (match && match[1] === todayYYMMDD && sessionCreatedYYMMDD === todayYYMMDD && notFutureSkewed) {
             setSession(parsed.session);
           } else {
             const freshSession = createCheckoutSession(cleanTerm, store || undefined);
@@ -1506,24 +1509,27 @@ export const usePOSCart = (options: UsePOSCartOptions = {}) => {
       );
     }
 
-    const now = new Date();
+    const now = getSyncedNow();
     const todayDateStr = getBusinessTodayYMD(now);
     const [yearStr, monthStr, dayStr] = todayDateStr.split('-');
     const todayYYMMDD = `${yearStr.slice(-2)}${monthStr}${dayStr}`;
 
     let activeSession = session;
     const sessionMatch = activeSession.checkoutSessionId.match(/^(?:CS|SESS)-([0-9]{6})-/i);
+    const sessionMs = activeSession.sessionCreatedAt ? Date.parse(activeSession.sessionCreatedAt) : NaN;
+    const sessionFutureSkewed = isNaN(sessionMs) || sessionMs > now.getTime() + 5 * 60_000;
     const sessionCreatedDateStr = activeSession.sessionCreatedAt
       ? getBusinessTodayYMD(new Date(activeSession.sessionCreatedAt))
       : '';
     const [cYear, cMonth, cDay] = (sessionCreatedDateStr || '').split('-');
     const sessionCreatedYYMMDD = `${(cYear || '').slice(-2)}${cMonth || ''}${cDay || ''}`;
 
-    // If active session date is from an older calendar day or internally inconsistent, auto-rotate to a fresh session for today
+    // If active session date is from an older calendar day, internally inconsistent, or skewed in the future, auto-rotate cleanly
     if (
       !sessionMatch ||
       sessionMatch[1] !== todayYYMMDD ||
-      sessionCreatedYYMMDD !== todayYYMMDD
+      sessionCreatedYYMMDD !== todayYYMMDD ||
+      sessionFutureSkewed
     ) {
       activeSession = createCheckoutSession(cleanTerm, store || undefined);
       setSession(activeSession);

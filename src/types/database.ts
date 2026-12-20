@@ -426,6 +426,7 @@ export interface SaleDocument {
     reason?: string;
   }>;
   createdAt: string;
+  serverCreatedAt?: string;
   updatedAt: string;
 }
 

@@ -1,14 +1,19 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { Outlet, useLocation } from 'react-router-dom';
+import { AlertTriangle, X } from 'lucide-react';
 import { Sidebar } from './Sidebar';
 import { Header } from './Header';
 import { MobileNav } from './MobileNav';
 import { Footer } from './Footer';
+import { getClockSkewState, subscribeClockSkew, type ClockSkewState } from '../../utils/serverClock';
+import { ensureServerClockSynced } from '../../services/serverClockSyncService';
 
 const SIDEBAR_COLLAPSED_STORAGE_KEY = 'sba_sidebar_collapsed';
 
 export const AppLayout: React.FC = () => {
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
+  const [skewState, setSkewState] = useState<ClockSkewState>(() => getClockSkewState());
+  const [skewBannerDismissed, setSkewBannerDismissed] = useState(false);
   const [isSidebarCollapsed, setIsSidebarCollapsed] = useState<boolean>(() => {
     try {
       return localStorage.getItem(SIDEBAR_COLLAPSED_STORAGE_KEY) === 'true';
@@ -18,6 +23,12 @@ export const AppLayout: React.FC = () => {
   });
   const location = useLocation();
   const isPos = location.pathname === '/pos';
+
+  useEffect(() => {
+    const unsubscribe = subscribeClockSkew(setSkewState);
+    ensureServerClockSynced({ maxWaitMs: 3000 }).catch(() => {});
+    return unsubscribe;
+  }, []);
 
   const handleSetSidebarCollapsed = (collapsed: boolean) => {
     setIsSidebarCollapsed(collapsed);
@@ -55,6 +66,30 @@ export const AppLayout: React.FC = () => {
           isSidebarCollapsed={isSidebarCollapsed}
           onExpandSidebar={() => handleSetSidebarCollapsed(false)}
         />
+
+        {skewState.isSkewed && !skewBannerDismissed && (
+          <div className="bg-amber-50 border-b border-amber-300 text-amber-950 px-4 py-2 text-xs flex items-center justify-between gap-3 print:hidden">
+            <div className="flex items-center gap-2 min-w-0">
+              <AlertTriangle className="w-4 h-4 text-amber-700 shrink-0" />
+              <span>
+                <strong>Device Clock / Timezone Notice:</strong> Your device reports{' '}
+                <code className="px-1 py-0.5 bg-amber-100 rounded">{skewState.deviceTimeZone}</code> and differs from server UTC time by{' '}
+                <strong>
+                  {Math.floor(skewState.absOffsetMinutes / 60)}h {skewState.absOffsetMinutes % 60}m
+                </strong>
+                . New invoices are automatically saved using true server UTC time; please turn on automatic timezone/clock in device settings so local display matches.
+              </span>
+            </div>
+            <button
+              type="button"
+              onClick={() => setSkewBannerDismissed(true)}
+              className="p-1 rounded hover:bg-amber-200/70 text-amber-800 shrink-0"
+              aria-label="Dismiss clock warning"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        )}
 
         <main
           className={

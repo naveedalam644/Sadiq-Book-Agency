@@ -10,6 +10,7 @@ import {
   runTransaction,
   updateDoc,
   deleteField,
+  serverTimestamp,
   type QueryDocumentSnapshot,
   type DocumentData,
 } from 'firebase/firestore';
@@ -35,6 +36,8 @@ import { updateInventorySummaryDeltas } from './summaryService';
 import { calculateInvoiceDueDate, getInvoiceDueStatus } from './dueDateService';
 import { syncCustomerPortal } from './customerPortalService';
 import { getBusinessTodayYMD, getInvoiceBusinessDate } from '../utils/formatters';
+import { getSyncedNow, getSyncedNowISO } from '../utils/serverClock';
+import { ensureServerClockSynced } from './serverClockSyncService';
 import { reconcileItemBatchDepletions } from '../utils/invoiceEditHelpers';
 import {
   computeWholesalerKhataInvoiceSummary,
@@ -133,7 +136,7 @@ export const getOrCreateCheckoutSession = (
   const cleanTerm = terminalId.replace(/[^A-Za-z0-9]/g, '').slice(0, 3).toUpperCase() || 'T1';
   const storageKey = getCheckoutSessionStorageKey(cleanTerm);
 
-  const now = new Date();
+  const now = getSyncedNow();
   const ymd = getBusinessTodayYMD(now);
   const [yearStr, monthStr, dayStr] = ymd.split('-');
   const todayDateYYMMDD = `${yearStr.slice(-2)}${monthStr}${dayStr}`;
@@ -149,17 +152,17 @@ export const getOrCreateCheckoutSession = (
           parsed.terminalId &&
           parsed.terminalId.toUpperCase() === cleanTerm
         ) {
-          // Strictly verify that the session belongs to TODAY's business date.
-          // If the session was generated yesterday or earlier, discard it so new sales
-          // use today's session identifier and today's sequential invoice numbering.
+          // Strictly verify that the session belongs to TODAY's business date and is not skewed into the future.
           const match = parsed.checkoutSessionId.match(/^(?:CS|SESS)-([0-9]{6})-/i);
+          const sessionMs = Date.parse(parsed.sessionCreatedAt);
+          const notFutureSkewed = !isNaN(sessionMs) && sessionMs <= now.getTime() + 5 * 60_000;
           const sessionCreatedDateStr = parsed.sessionCreatedAt
             ? getBusinessTodayYMD(new Date(parsed.sessionCreatedAt))
             : '';
           const [cYear, cMonth, cDay] = (sessionCreatedDateStr || '').split('-');
           const sessionCreatedYYMMDD = `${(cYear || '').slice(-2)}${cMonth || ''}${cDay || ''}`;
 
-          if (match && match[1] === todayDateYYMMDD && sessionCreatedYYMMDD === todayDateYYMMDD) {
+          if (match && match[1] === todayDateYYMMDD && sessionCreatedYYMMDD === todayDateYYMMDD && notFutureSkewed) {
             return parsed; // Restored exact active session across page refresh / browser restart today!
           }
         }
@@ -183,7 +186,7 @@ export const createCheckoutSession = (
   const cleanTerm = terminalId.replace(/[^A-Za-z0-9]/g, '').slice(0, 3).toUpperCase() || 'T1';
   const storageKey = getCheckoutSessionStorageKey(cleanTerm);
 
-  const now = new Date();
+  const now = getSyncedNow();
   const sessionCreatedAt = now.toISOString();
   const ymd = getBusinessTodayYMD(now);
   const [yearStr, monthStr, dayStr] = ymd.split('-');
@@ -479,9 +482,14 @@ export const processSaleTransaction = async (
     }
   }
 
-  const now = new Date().toISOString();
-  const todayDateStr = getBusinessTodayYMD();
+  // Ensure timestamp creation is calibrated against Firestore server UTC before writing invoice
+  await ensureServerClockSynced({ maxWaitMs: 1500 });
+  const syncedNow = getSyncedNow();
+  const now = syncedNow.toISOString();
+  const todayDateStr = getBusinessTodayYMD(syncedNow);
   const saleDateStr = input.saleDate || todayDateStr;
+  const safeSessionCreatedAt =
+    sessionCreatedAtTime > syncedNow.getTime() + 5 * 60_000 ? now : input.sessionCreatedAt;
 
   // Extract unique products upfront for concurrent pre-fetching
   const uniqueProductIds = Array.from(new Set(input.items.map((item) => item.productId).filter(Boolean)));
@@ -1079,7 +1087,7 @@ export const processSaleTransaction = async (
       invoiceNo,
       checkoutSessionId: cleanSessionId,
       terminalId: effectiveTerminalId,
-      sessionCreatedAt: input.sessionCreatedAt,
+      sessionCreatedAt: safeSessionCreatedAt,
       productIds,
       customerType: input.customerType,
       customerId: customerDoc?.id || '',
@@ -1112,7 +1120,10 @@ export const processSaleTransaction = async (
       updatedAt: now,
     };
 
-    transaction.set(saleRef, saleDoc);
+    transaction.set(saleRef, {
+      ...saleDoc,
+      serverCreatedAt: serverTimestamp() as any,
+    });
     transaction.set(
       counterRef,
       {
@@ -1130,7 +1141,7 @@ export const processSaleTransaction = async (
       checkoutSessionId: cleanSessionId,
       invoiceNo,
       terminalId: effectiveTerminalId,
-      sessionCreatedAt: input.sessionCreatedAt,
+      sessionCreatedAt: safeSessionCreatedAt,
       createdAt: now,
     });
 
@@ -1499,7 +1510,8 @@ export const updateSaleInvoiceTransaction = async (
 
   const cleanInvoiceNo = invoiceNo.trim();
   const cleanSaleId = (saleId || invoiceNo).trim();
-  const now = new Date().toISOString();
+  await ensureServerClockSynced({ maxWaitMs: 1000 });
+  const now = getSyncedNowISO();
   const roundedSubtotal = roundSaleMoney(subtotal);
   const roundedTotalDiscount = roundSaleMoney(totalDiscount);
   const roundedGrandTotal = Math.max(0, roundSaleMoney(grandTotal));
@@ -2173,7 +2185,7 @@ export const updateSaleSubAccount = async (params: UpdateSaleSubAccountParams): 
   if (!db) throw new Error('Firestore is not initialized');
 
   const { saleId, invoiceNo, subAccountId, subAccountName, notes, dueDate } = params;
-  const now = new Date().toISOString();
+  const now = getSyncedNowISO();
 
   // 1. Update Sale Document
   const cleanId = (saleId || invoiceNo).trim();

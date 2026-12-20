@@ -12,6 +12,7 @@ import { doc, getDoc, setDoc } from 'firebase/firestore';
 import { auth, db, isFirebaseConfigured } from '../config/firebase';
 import type { AdminUserProfile, LoginCredentials } from '../types/auth';
 import { getFriendlyErrorMessage } from '../utils/firebaseErrors';
+import { ensureServerClockSynced } from '../services/serverClockSyncService';
 
 export interface AuthContextValue {
   currentUser: AdminUserProfile | null;
@@ -115,6 +116,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     const unsubscribe = onAuthStateChanged(auth, async (user) => {
       if (user) {
         setFirebaseUser(user);
+        ensureServerClockSynced({ maxWaitMs: 3000 }).catch(() => {});
         const profile = await fetchUserProfile(user);
         setCurrentUser(profile);
       } else {

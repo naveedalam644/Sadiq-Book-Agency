@@ -29,6 +29,8 @@ import type {
 } from '../types/database';
 import { logAuditEvent } from './auditService';
 import { compareSalesNewestFirst, getBusinessTodayYMD, parseSafeTimestamp } from '../utils/formatters';
+import { getSyncedNow, getSyncedNowISO } from '../utils/serverClock';
+import { ensureServerClockSynced } from './serverClockSyncService';
 import { matchesSaleHistoryFilters } from '../utils/saleHistoryHelpers';
 import { updateInventorySummaryDeltas } from './summaryService';
 import {
@@ -72,6 +74,8 @@ export const getSalesHistoryPaginated = async (
   }
 
   try {
+    await ensureServerClockSynced({ maxWaitMs: 800 });
+    const nowRefMs = getSyncedNow().getTime();
     const salesRef = collection(db, 'sales');
     const constraints: any[] = [];
 
@@ -146,10 +150,17 @@ export const getSalesHistoryPaginated = async (
           } else if (typeof data.createdAt !== 'string') {
             normalizedCreatedAt = new Date(parseSafeTimestamp(data.createdAt)).toISOString();
           }
+          let normalizedServerCreatedAt = data.serverCreatedAt;
+          if (data.serverCreatedAt?.toDate) {
+            normalizedServerCreatedAt = data.serverCreatedAt.toDate().toISOString();
+          } else if (data.serverCreatedAt && typeof data.serverCreatedAt !== 'string') {
+            normalizedServerCreatedAt = new Date(parseSafeTimestamp(data.serverCreatedAt)).toISOString();
+          }
           const directSale: SaleDocument = {
             ...data,
             id: snap.id,
             createdAt: normalizedCreatedAt,
+            ...(normalizedServerCreatedAt ? { serverCreatedAt: normalizedServerCreatedAt } : {}),
           };
           if (matchesSearchCriteria(directSale) && !collectedIds.has(directSale.id)) {
             collectedIds.add(directSale.id);
@@ -208,12 +219,18 @@ export const getSalesHistoryPaginated = async (
 
       const rawDocs = snap.docs;
       const mappedSales: Array<{ docSnap: QueryDocumentSnapshot<DocumentData>; sale: SaleDocument }> = rawDocs.map((d) => {
-        const data = d.data() as any;
+        const data = (d as any).data({ serverTimestamps: 'estimate' }) as any;
         let normalizedCreatedAt = data.createdAt;
         if (data.createdAt?.toDate) {
           normalizedCreatedAt = data.createdAt.toDate().toISOString();
         } else if (typeof data.createdAt !== 'string') {
           normalizedCreatedAt = new Date(parseSafeTimestamp(data.createdAt)).toISOString();
+        }
+        let normalizedServerCreatedAt = data.serverCreatedAt;
+        if (data.serverCreatedAt?.toDate) {
+          normalizedServerCreatedAt = data.serverCreatedAt.toDate().toISOString();
+        } else if (data.serverCreatedAt && typeof data.serverCreatedAt !== 'string') {
+          normalizedServerCreatedAt = new Date(parseSafeTimestamp(data.serverCreatedAt)).toISOString();
         }
         return {
           docSnap: d,
@@ -221,6 +238,7 @@ export const getSalesHistoryPaginated = async (
             ...data,
             id: d.id,
             createdAt: normalizedCreatedAt,
+            ...(normalizedServerCreatedAt ? { serverCreatedAt: normalizedServerCreatedAt } : {}),
           } as SaleDocument,
         };
       });
@@ -228,7 +246,25 @@ export const getSalesHistoryPaginated = async (
       if (!activeHasInMemory) {
         hasMore = rawDocs.length > pageSize;
         const pageItems = hasMore ? mappedSales.slice(0, pageSize) : mappedSales;
-        collectedSales.push(...pageItems.map((x) => x.sale));
+        for (const item of pageItems) {
+          const k = item.sale.id || item.sale.invoiceNo;
+          if (!collectedIds.has(k)) {
+            collectedIds.add(k);
+            collectedSales.push(item.sale);
+          }
+        }
+        const onlyFutureAnomaliesOnFirstPage =
+          !cursorDoc &&
+          collectedSales.length > 0 &&
+          collectedSales.every(
+            (s) => !parseSafeTimestamp(s.serverCreatedAt) && parseSafeTimestamp(s.createdAt) > nowRefMs + 5 * 60_000
+          );
+
+        if (onlyFutureAnomaliesOnFirstPage && hasMore && batch < 3 && pageItems.length > 0) {
+          scanCursor = pageItems[pageItems.length - 1].docSnap;
+          continue;
+        }
+
         nextCursor = hasMore && pageItems.length > 0 ? pageItems[pageItems.length - 1].docSnap : null;
         break;
       }
@@ -266,7 +302,7 @@ export const getSalesHistoryPaginated = async (
     }
 
     // Deterministic descending sort: newest valid createdAt first; future-clock anomalies placed after current invoices
-    collectedSales.sort((a, b) => compareSalesNewestFirst(a, b));
+    collectedSales.sort((a, b) => compareSalesNewestFirst(a, b, nowRefMs));
 
     return {
       sales: collectedSales,
@@ -290,7 +326,18 @@ export const getSaleByInvoiceNo = async (invoiceNo: string): Promise<SaleDocumen
     const docRef = doc(db, 'sales', invoiceNo.trim());
     const snap = await getDoc(docRef);
     if (!snap.exists()) return null;
-    return { ...(snap.data() as SaleDocument), id: snap.id };
+    const data = (snap as any).data({ serverTimestamps: 'estimate' }) as any;
+    let normalizedServerCreatedAt = data.serverCreatedAt;
+    if (data.serverCreatedAt?.toDate) {
+      normalizedServerCreatedAt = data.serverCreatedAt.toDate().toISOString();
+    } else if (data.serverCreatedAt && typeof data.serverCreatedAt !== 'string') {
+      normalizedServerCreatedAt = new Date(parseSafeTimestamp(data.serverCreatedAt)).toISOString();
+    }
+    return {
+      ...(data as SaleDocument),
+      id: snap.id,
+      ...(normalizedServerCreatedAt ? { serverCreatedAt: normalizedServerCreatedAt } : {}),
+    };
   } catch (err) {
     console.error(`Error fetching sale ${invoiceNo}:`, err);
     return null;
@@ -434,8 +481,9 @@ export const processSaleReturnTransaction = async (
     }
   }
 
+  await ensureServerClockSynced({ maxWaitMs: 1000 });
   const returnDate = (input.returnDate || getBusinessTodayYMD()).split('T')[0];
-  const dateObj = new Date();
+  const dateObj = getSyncedNow();
   const ymd = getBusinessTodayYMD(dateObj);
   const [yStr, mStr, dStr] = ymd.split('-');
   const yy = yStr.slice(-2);
@@ -597,8 +645,8 @@ export const processSaleReturnTransaction = async (
       totalRefundedAmount: Math.round(((existingSummary?.totalRefundedAmount || 0) + totalRefund) * 100) / 100,
       returnCount: (existingSummary?.returnCount || 0) + 1,
       lastReturnNo: returnNo,
-      updatedAt: new Date().toISOString(),
-      createdAt: existingSummary?.createdAt || new Date().toISOString(),
+      updatedAt: getSyncedNowISO(),
+      createdAt: existingSummary?.createdAt || getSyncedNowISO(),
     };
     txn.set(summaryRef, updatedSummary);
 
@@ -617,8 +665,8 @@ export const processSaleReturnTransaction = async (
         returnStatus: isFullReturn ? 'full' : 'partial',
         totalReturnedAmount: totalReturnedAmt,
         lastReturnNo: returnNo,
-        returnedAt: new Date().toISOString(),
-        updatedAt: new Date().toISOString(),
+        returnedAt: getSyncedNowISO(),
+        updatedAt: getSyncedNowISO(),
       });
     }
 
@@ -638,7 +686,7 @@ export const processSaleReturnTransaction = async (
       processedByUserId: operatorUserId,
       processedByEmail: operatorEmail,
       returnDate,
-      createdAt: new Date().toISOString(),
+      createdAt: getSyncedNowISO(),
     };
     txn.set(returnDocRef, saleReturnDoc);
 
@@ -654,7 +702,7 @@ export const processSaleReturnTransaction = async (
           currentStock: newStock,
           isLowStock: isLow,
           lastReturnNo: returnNo, // Audit linkage matching security rules
-          updatedAt: new Date().toISOString(),
+          updatedAt: getSyncedNowISO(),
         });
 
         // Stock Movement audit entry
@@ -670,14 +718,14 @@ export const processSaleReturnTransaction = async (
           reason: 'customer_return',
           referenceDocId: returnNo,
           recordedByUserId: operatorUserId,
-          createdAt: new Date().toISOString(),
+          createdAt: getSyncedNowISO(),
         };
         txn.set(movementRef, movement);
       }
     }
 
     // 2.3b Restore FIFO Batches (ONLY for Saleable Items)
-    const nowIso = new Date().toISOString();
+    const nowIso = getSyncedNowISO();
     for (const retItem of saleableReturnItems) {
       const origItem = originalSale.items.find((i) => i.productId === retItem.productId);
       const fallbackCost = (origItem as any)?.costPrice || 0;

@@ -1,6 +1,7 @@
 /**
  * Utility functions for date, currency, and role formatting across the bookstore app.
  */
+import { getSyncedNow } from './serverClock';
 
 export const formatCurrency = (amount: number, currency = 'PKR'): string => {
   return `${currency} ${(amount || 0).toLocaleString('en-US', {
@@ -45,18 +46,48 @@ export const parseSafeTimestamp = (val: any): number => {
   return 0;
 };
 
+export const pickAuthoritativeCreationMs = (sale?: {
+  createdAt?: unknown;
+  serverCreatedAt?: unknown;
+  sessionCreatedAt?: unknown;
+}): number => {
+  if (!sale) return 0;
+  const createdMs = parseSafeTimestamp(sale.createdAt);
+  const serverMs = parseSafeTimestamp(sale.serverCreatedAt);
+  if (serverMs > 0 && (createdMs <= 0 || Math.abs(createdMs - serverMs) > 60_000)) {
+    return serverMs;
+  }
+  if (createdMs > 0) return createdMs;
+  return parseSafeTimestamp(sale.sessionCreatedAt);
+};
+
 /**
  * Deterministic newest-first comparator for sales invoices across all devices.
- * Sorts strictly by canonical UTC creation timestamp descending (never relying on
- * the local device's Date.now() clock), with numeric-aware invoiceNo/id tie-breaker.
+ * Sorts using canonical creation timestamps (`serverCreatedAt` / `createdAt`) descending,
+ * placing server-verified current invoices above unverified future-clock anomalies so newly
+ * created invoices always appear at the top, with numeric-aware invoiceNo/id tie-breaker.
  */
 export const compareSalesNewestFirst = (
-  a: { id?: string; createdAt?: unknown; sessionCreatedAt?: unknown; invoiceNo?: string },
-  b: { id?: string; createdAt?: unknown; sessionCreatedAt?: unknown; invoiceNo?: string }
+  a: { id?: string; createdAt?: unknown; serverCreatedAt?: unknown; sessionCreatedAt?: unknown; invoiceNo?: string },
+  b: { id?: string; createdAt?: unknown; serverCreatedAt?: unknown; sessionCreatedAt?: unknown; invoiceNo?: string },
+  refNowMs: number = getSyncedNow().getTime()
 ): number => {
-  const tA = parseSafeTimestamp(a.createdAt || a.sessionCreatedAt);
-  const tB = parseSafeTimestamp(b.createdAt || b.sessionCreatedAt);
-  if (tB !== tA) return tB - tA;
+  const FUTURE_ANOMALY_TOLERANCE_MS = 5 * 60_000;
+
+  const getRank = (sale: { createdAt?: unknown; serverCreatedAt?: unknown; sessionCreatedAt?: unknown }) => {
+    const t = pickAuthoritativeCreationMs(sale);
+    const hasServer = parseSafeTimestamp(sale.serverCreatedAt) > 0;
+    // Bucket 2: verified server-timestamped invoices (always strictly sorted above unverified future anomalies)
+    // Bucket 1: legacy unverified future-clock anomalies (> refNowMs + 5m)
+    // Bucket 0: legacy non-future invoices
+    const bucket = hasServer ? 2 : t > refNowMs + FUTURE_ANOMALY_TOLERANCE_MS ? 1 : 0;
+    return { bucket, t };
+  };
+
+  const rA = getRank(a);
+  const rB = getRank(b);
+  if (rB.bucket !== rA.bucket) return rB.bucket - rA.bucket;
+  if (rB.t !== rA.t) return rB.t - rA.t;
 
   const keyA = a.invoiceNo || a.id || '';
   const keyB = b.invoiceNo || b.id || '';
@@ -67,10 +98,11 @@ export const compareSalesNewestFirst = (
 };
 
 /**
- * Returns today's business date formatted as YYYY-MM-DD in the device's local timezone.
+ * Returns today's business date formatted as YYYY-MM-DD in the device's local timezone
+ * (using server-calibrated current time when synced).
  */
-export const getBusinessTodayYMD = (refDate: Date = new Date()): string => {
-  const d = isNaN(refDate.getTime()) ? new Date() : refDate;
+export const getBusinessTodayYMD = (refDate: Date = getSyncedNow()): string => {
+  const d = isNaN(refDate.getTime()) ? getSyncedNow() : refDate;
   const year = d.getFullYear();
   const month = String(d.getMonth() + 1).padStart(2, '0');
   const day = String(d.getDate()).padStart(2, '0');
@@ -83,10 +115,10 @@ export const getBusinessTodayYMD = (refDate: Date = new Date()): string => {
  * was explicitly backdated (>= 2 calendar days away from `createdAt`), ensuring historical
  * timezone-shifted records never display one day ahead or behind on any device.
  */
-export const getInvoiceBusinessDate = (sale?: { invoiceNo?: string; saleDate?: string; createdAt?: any }): string => {
+export const getInvoiceBusinessDate = (sale?: { invoiceNo?: string; saleDate?: string; createdAt?: any; serverCreatedAt?: any }): string => {
   if (!sale) return getBusinessTodayYMD();
 
-  const createdTs = parseSafeTimestamp(sale.createdAt);
+  const createdTs = pickAuthoritativeCreationMs(sale);
   const createdDate = createdTs > 0 ? new Date(createdTs) : null;
   const createdLocalYMD = createdDate ? getBusinessTodayYMD(createdDate) : null;
 
