@@ -18,6 +18,7 @@ import type {
   PaymentDocument,
 } from '../types/database';
 import { logAuditEvent } from './auditService';
+import { getBusinessTodayYMD } from '../utils/formatters';
 
 export interface PaginatedLedgerResult {
   entries: CustomerLedgerDocument[];
@@ -81,7 +82,7 @@ export const recordCustomerPaymentTransaction = async (
     : doc(collection(db, 'customerLedger'));
 
   const now = new Date().toISOString();
-  const paymentDate = input.paymentDate || now.split('T')[0];
+  const paymentDate = input.paymentDate || getBusinessTodayYMD();
 
   const receiptNo =
     input.receiptNo?.trim() ||
@@ -284,7 +285,7 @@ export const setCustomerOpeningBalanceTransaction = async (
   const customerRef = doc(db, 'customers', customerId);
   const ledgerRef = doc(collection(db, 'customerLedger'));
   const now = new Date().toISOString();
-  const dateStr = now.split('T')[0];
+  const dateStr = getBusinessTodayYMD();
 
   await runTransaction(db, async (transaction) => {
     // 1. Transaction Read: Read customer document once
@@ -388,7 +389,7 @@ export const adjustCustomerBalanceTransaction = async (
       runningBalance: updatedBalance,
       recordedByUserId: userId,
       recordedByEmail: userEmail,
-      date: now.split('T')[0],
+      date: getBusinessTodayYMD(),
       createdAt: now,
     };
     transaction.set(ledgerRef, entry);

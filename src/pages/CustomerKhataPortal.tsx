@@ -45,6 +45,7 @@ import {
   formatDate,
   formatInvoiceDisplayDateTime,
   getBusinessTodayYMD,
+  getInvoiceBusinessDate,
 } from '../utils/formatters';
 
 export const CustomerKhataPortal: React.FC = () => {
@@ -208,7 +209,7 @@ export const CustomerKhataPortal: React.FC = () => {
       }
 
       // 2. Date Range Filter (From Date -> To Date)
-      const invDate = inv.saleDate || (inv.createdAt ? inv.createdAt.split('T')[0] : '');
+      const invDate = getInvoiceBusinessDate(inv);
       if (startDate && invDate && invDate < startDate) {
         return false;
       }

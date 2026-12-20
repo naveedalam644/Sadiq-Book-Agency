@@ -28,7 +28,7 @@ import {
   type DocumentData,
 } from 'firebase/firestore';
 import { db } from '../config/firebase';
-import { getBusinessTodayYMD } from '../utils/formatters';
+import { getBusinessTodayYMD, getInvoiceBusinessDate } from '../utils/formatters';
 import type {
   SaleDocument,
   SaleReturnDocument,
@@ -293,7 +293,7 @@ export const getSalesReport = async (
     }
 
     // Daily breakdown aggregation
-    const dStr = s.saleDate.split('T')[0];
+    const dStr = getInvoiceBusinessDate(s);
     if (!dailyMap.has(dStr)) {
       dailyMap.set(dStr, {
         invoiceCount: 0,
@@ -733,7 +733,7 @@ export const calculateOperatingProfitLossMetrics = (
 
     grossCOGS = roundMoney(grossCOGS + saleCOGS);
 
-    const sDate = (s.saleDate || '').split('T')[0];
+    const sDate = getInvoiceBusinessDate(s);
     if (sDate) {
       const dEntry = getDailyEntry(sDate);
       dEntry.invoicesCount++;
@@ -1781,8 +1781,8 @@ export const calculateCustomerReceivablesMetrics = (
             ? oldestOverdueDebitDate
             : getBusinessTodayYMD(new Date(oldestOverdueDebitDate));
           const [oy, om, od] = baseYMD.split('-').map(Number);
-          const dueUtc = new Date(Date.UTC(oy, om - 1, od + creditDays, 12, 0, 0));
-          estimatedDueDate = getBusinessTodayYMD(dueUtc);
+          const dueLocal = new Date(oy, om - 1, od + creditDays);
+          estimatedDueDate = getBusinessTodayYMD(dueLocal);
         } else {
           estimatedDueDate = 'Overdue';
         }

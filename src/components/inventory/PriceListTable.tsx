@@ -31,7 +31,7 @@ import { getActivePublishers } from '../../services/publisherService';
 import { getActiveSeriesByPublisher } from '../../services/seriesService';
 import { useAuth } from '../../hooks/useAuth';
 import { useToast } from '../../hooks/useToast';
-import { formatCurrency, formatNumber } from '../../utils/formatters';
+import { formatCurrency, formatNumber, formatDate } from '../../utils/formatters';
 
 export interface PriceListTableProps {
   initialPublisherId?: string;
@@ -182,11 +182,7 @@ export const PriceListTable: React.FC<PriceListTableProps> = ({
       ? (seriesList.find((s) => s.id === selectedSeriesId)?.name || 'Selected Series')
       : '';
 
-    const currentDateStr = new Date().toLocaleDateString('en-GB', {
-      day: '2-digit',
-      month: 'short',
-      year: 'numeric',
-    });
+    const currentDateStr = formatDate(new Date().toISOString());
 
     const rowsHtml = products
       .map(

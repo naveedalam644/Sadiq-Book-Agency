@@ -79,21 +79,16 @@ export const getBusinessTodayYMD = (refDate: Date = new Date()): string => {
 
 /**
  * Extracts canonical business date (YYYY-MM-DD) for an invoice in the device's local timezone.
- * Prioritizes date-only saleDate, converts timestamp saleDate to device local date,
- * then falls back to invoiceNo date prefix and createdAt in device local date.
- * If a stored saleDate or invoiceNo date is ahead of the immutable createdAt local date
- * (caused by a prior UTC/timezone shift), it resolves to the true local creation date.
+ * Converts UTC/ISO timestamps to the current device's local calendar date unless `saleDate`
+ * was explicitly backdated (>= 2 calendar days away from `createdAt`), ensuring historical
+ * timezone-shifted records never display one day ahead or behind on any device.
  */
-export const getInvoiceBusinessDate = (sale?: { invoiceNo?: string; saleDate?: string; createdAt?: string }): string => {
+export const getInvoiceBusinessDate = (sale?: { invoiceNo?: string; saleDate?: string; createdAt?: any }): string => {
   if (!sale) return getBusinessTodayYMD();
 
-  let createdLocalYMD: string | null = null;
-  if (sale.createdAt) {
-    const createdDate = new Date(sale.createdAt);
-    if (!isNaN(createdDate.getTime())) {
-      createdLocalYMD = getBusinessTodayYMD(createdDate);
-    }
-  }
+  const createdTs = parseSafeTimestamp(sale.createdAt);
+  const createdDate = createdTs > 0 ? new Date(createdTs) : null;
+  const createdLocalYMD = createdDate ? getBusinessTodayYMD(createdDate) : null;
 
   let resolvedSaleDateYMD: string | null = null;
   if (sale.saleDate) {
@@ -109,91 +104,59 @@ export const getInvoiceBusinessDate = (sale?: { invoiceNo?: string; saleDate?: s
   }
 
   if (resolvedSaleDateYMD) {
-    if (createdLocalYMD && resolvedSaleDateYMD > createdLocalYMD) {
+    if (createdDate && createdLocalYMD) {
+      const [y, m, d] = resolvedSaleDateYMD.split('-').map(Number);
+      const saleUtcDayMs = Date.UTC(y, m - 1, d);
+      const createdUtcDayMs = Date.UTC(
+        createdDate.getUTCFullYear(),
+        createdDate.getUTCMonth(),
+        createdDate.getUTCDate()
+      );
+      if (Math.abs(saleUtcDayMs - createdUtcDayMs) >= 2 * 86_400_000) {
+        return resolvedSaleDateYMD;
+      }
       return createdLocalYMD;
     }
     return resolvedSaleDateYMD;
   }
 
-  if (sale.invoiceNo) {
-    const match = sale.invoiceNo.match(/^INV-(\d{4})(\d{2})(\d{2})-/i);
-    if (match) {
-      const invYMD = `${match[1]}-${match[2]}-${match[3]}`;
-      if (createdLocalYMD && invYMD > createdLocalYMD) {
-        return createdLocalYMD;
-      }
-      return invYMD;
-    }
-  }
-
   if (createdLocalYMD) {
     return createdLocalYMD;
   }
-  if (sale.createdAt) {
-    return sale.createdAt.split('T')[0];
+
+  if (sale.invoiceNo) {
+    const match = sale.invoiceNo.match(/^INV-(\d{4})(\d{2})(\d{2})-/i);
+    if (match) {
+      return `${match[1]}-${match[2]}-${match[3]}`;
+    }
   }
+
   return getBusinessTodayYMD();
+};
+
+const formatLocalDDMMYYYY = (date: Date): string => {
+  const day = String(date.getDate()).padStart(2, '0');
+  const month = String(date.getMonth() + 1).padStart(2, '0');
+  const year = String(date.getFullYear());
+  return `${day}/${month}/${year}`;
 };
 
 export const formatDate = (isoString?: string): string => {
   if (!isoString) return '—';
+  if (typeof isoString !== 'string') {
+    const ts = parseSafeTimestamp(isoString);
+    return ts > 0 ? formatLocalDDMMYYYY(new Date(ts)) : '—';
+  }
   const trimmed = isoString.trim();
-  // If it's a date-only string YYYY-MM-DD, construct a local calendar Date
-  // so it always displays the exact stored calendar date without timezone shift
+  if (!trimmed) return '—';
+  // If it's a date-only string YYYY-MM-DD, format calendar parts directly without UTC shift
   if (/^\d{4}-\d{2}-\d{2}$/.test(trimmed)) {
     const [year, month, day] = trimmed.split('-').map(Number);
-    const date = new Date(year, month - 1, day);
-    return new Intl.DateTimeFormat('en-GB', {
-      day: '2-digit',
-      month: 'short',
-      year: 'numeric',
-    }).format(date);
+    return formatLocalDDMMYYYY(new Date(year, month - 1, day));
   }
   const date = new Date(trimmed);
   if (isNaN(date.getTime())) return isoString;
-  return new Intl.DateTimeFormat('en-GB', {
-    day: '2-digit',
-    month: 'short',
-    year: 'numeric',
-  }).format(date);
-};
-
-export const formatDateTime = (isoString?: string): string => {
-  if (!isoString) return '—';
-  const date = new Date(isoString);
-  if (isNaN(date.getTime())) return isoString;
-  return new Intl.DateTimeFormat('en-GB', {
-    day: '2-digit',
-    month: 'short',
-    year: 'numeric',
-    hour: '2-digit',
-    minute: '2-digit',
-  }).format(date);
-};
-
-/**
- * Formats a timestamp into 12-hour format with AM/PM in device local timezone (e.g. "12 Nov 2026, 09:16 AM")
- */
-export const formatDateTime12 = (isoString?: string): string => {
-  if (!isoString) return '—';
-  const hasTime = isoString.includes('T') || isoString.includes(':');
-  if (!hasTime) return formatDate(isoString);
-
-  const date = new Date(isoString);
-  if (isNaN(date.getTime())) return isoString;
-  const datePart = new Intl.DateTimeFormat('en-GB', {
-    day: '2-digit',
-    month: 'short',
-    year: 'numeric',
-  }).format(date);
-
-  const timePart = new Intl.DateTimeFormat('en-US', {
-    hour: '2-digit',
-    minute: '2-digit',
-    hour12: true,
-  }).format(date);
-
-  return `${datePart}, ${timePart}`;
+  return formatLocalDDMMYYYY(date);
 };
 
 /**
@@ -201,17 +164,39 @@ export const formatDateTime12 = (isoString?: string): string => {
  */
 export const formatTime12 = (isoString?: string): string => {
   if (!isoString) return '';
-  const date = new Date(isoString);
+  const ts = typeof isoString === 'string' ? Date.parse(isoString) : parseSafeTimestamp(isoString);
+  if (isNaN(ts) || ts <= 0) return '';
+  const date = new Date(ts);
   if (isNaN(date.getTime())) return '';
-  return new Intl.DateTimeFormat('en-US', {
-    hour: '2-digit',
-    minute: '2-digit',
-    hour12: true,
-  }).format(date);
+  const hours24 = date.getHours();
+  const ampm = hours24 >= 12 ? 'PM' : 'AM';
+  const hours12 = String(hours24 % 12 || 12).padStart(2, '0');
+  const minutes = String(date.getMinutes()).padStart(2, '0');
+  return `${hours12}:${minutes} ${ampm}`;
+};
+
+export const formatDateTime = (isoString?: string): string => {
+  return formatDateTime12(isoString);
 };
 
 /**
- * Helper to display invoice date and creation time together in 12-hour format.
+ * Formats a timestamp into 12-hour format with AM/PM in device local timezone (e.g. "19/12/2026, 09:16 AM")
+ */
+export const formatDateTime12 = (isoString?: string): string => {
+  if (!isoString) return '—';
+  if (typeof isoString === 'string') {
+    const hasTime = isoString.includes('T') || isoString.includes(':');
+    if (!hasTime) return formatDate(isoString);
+  }
+
+  const ts = typeof isoString === 'string' ? Date.parse(isoString) : parseSafeTimestamp(isoString);
+  const date = isNaN(ts) ? new Date(isoString as any) : new Date(ts);
+  if (isNaN(date.getTime())) return typeof isoString === 'string' ? isoString : '—';
+  return `${formatLocalDDMMYYYY(date)}, ${formatTime12(date.toISOString())}`;
+};
+
+/**
+ * Helper to display invoice date and creation time together in 12-hour format (DD/MM/YYYY, hh:mm AM/PM).
  * Prioritizes the canonical business date, and combines with the creation time in device local timezone.
  */
 export const formatInvoiceDisplayDateTime = (
@@ -222,7 +207,7 @@ export const formatInvoiceDisplayDateTime = (
   const businessDateStr = getInvoiceBusinessDate({ invoiceNo, saleDate, createdAt });
   const formattedDate = formatDate(businessDateStr);
 
-  if (createdAt && (createdAt.includes('T') || createdAt.includes(':'))) {
+  if (createdAt && (typeof createdAt !== 'string' || createdAt.includes('T') || createdAt.includes(':'))) {
     const timeStr = formatTime12(createdAt);
     if (timeStr) return `${formattedDate}, ${timeStr}`;
   }

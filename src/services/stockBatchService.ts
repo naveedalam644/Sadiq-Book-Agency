@@ -7,6 +7,7 @@ import {
   type Transaction,
 } from 'firebase/firestore';
 import { db } from '../config/firebase';
+import { getBusinessTodayYMD } from '../utils/formatters';
 import type {
   StockBatchDocument,
   SaleItemBatchDepletion,
@@ -239,7 +240,7 @@ export const depleteFifoBatchesInTransaction = (
       productTitle: productDoc.title,
       purchaseId: 'OPENING_STOCK',
       purchaseInvoiceNo: 'OPENING_STOCK',
-      purchaseDate: productDoc.createdAt ? productDoc.createdAt.split('T')[0] : '2020-01-01',
+      purchaseDate: productDoc.createdAt ? getBusinessTodayYMD(new Date(productDoc.createdAt)) : '2020-01-01',
       quantityPurchased: unallocatedLegacy,
       remainingQuantity: remainingAfterDeduct,
       mrp: fallbackMrp,
@@ -339,7 +340,7 @@ export const depleteFifoBatchesInTransaction = (
         productTitle: productDoc.title,
         purchaseId: 'OPENING_STOCK',
         purchaseInvoiceNo: 'OPENING_STOCK',
-        purchaseDate: productDoc.createdAt ? productDoc.createdAt.split('T')[0] : '2020-01-01',
+        purchaseDate: productDoc.createdAt ? getBusinessTodayYMD(new Date(productDoc.createdAt)) : '2020-01-01',
         quantityPurchased: legacyTotalQty > 0 ? legacyTotalQty : deduct,
         remainingQuantity: remainingAfterDeduct,
         mrp: fallbackMrp,
@@ -490,7 +491,7 @@ export const restoreBatchesInTransaction = (
         productTitle: 'Restored Opening Stock',
         purchaseId: 'OPENING_STOCK',
         purchaseInvoiceNo: 'OPENING_STOCK',
-        purchaseDate: now.split('T')[0],
+        purchaseDate: getBusinessTodayYMD(),
         quantityPurchased: newRemaining,
         remainingQuantity: newRemaining,
         mrp: cost,
@@ -555,7 +556,7 @@ export const addStockBatchInTransaction = (
       productTitle: productDoc.title,
       purchaseId: 'STOCK_ADJUSTMENT',
       purchaseInvoiceNo: `ADJ_${reason.toUpperCase()}`,
-      purchaseDate: now.split('T')[0],
+      purchaseDate: getBusinessTodayYMD(),
       quantityPurchased: qty,
       remainingQuantity: qty,
       mrp: Number(productDoc.retailPrice) || cost,

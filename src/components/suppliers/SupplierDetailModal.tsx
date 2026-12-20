@@ -5,7 +5,7 @@ import { Badge } from '../common/Badge';
 import { Button } from '../common/Button';
 import type { SupplierDocument, PurchaseDocument } from '../../types/database';
 import { getSupplierPurchases } from '../../services/supplierService';
-import { formatCurrency } from '../../utils/formatters';
+import { formatCurrency, formatDate } from '../../utils/formatters';
 
 export interface SupplierDetailModalProps {
   isOpen: boolean;
@@ -46,7 +46,7 @@ export const SupplierDetailModal: React.FC<SupplierDetailModalProps> = ({
       isOpen={isOpen}
       onClose={onClose}
       title={supplier.companyName}
-      description={`Contact: ${supplier.contactPerson} | Onboarded: ${new Date(supplier.createdAt).toLocaleDateString()}`}
+      description={`Contact: ${supplier.contactPerson} | Onboarded: ${formatDate(supplier.createdAt)}`}
       size="lg"
       footer={
         <div className="flex items-center justify-between w-full">

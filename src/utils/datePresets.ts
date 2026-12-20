@@ -165,12 +165,24 @@ export const getInclusiveQueryBounds = (
   const cleanStart = startDate.split('T')[0].trim();
   const cleanEnd = endDate.split('T')[0].trim();
 
+  const startParts = cleanStart.split('-').map(Number);
+  const endParts = cleanEnd.split('-').map(Number);
+
+  const localStart =
+    startParts.length === 3 && !startParts.some(isNaN)
+      ? new Date(startParts[0], startParts[1] - 1, startParts[2], 0, 0, 0, 0)
+      : new Date(`${cleanStart}T00:00:00`);
+  const localEnd =
+    endParts.length === 3 && !endParts.some(isNaN)
+      ? new Date(endParts[0], endParts[1] - 1, endParts[2], 23, 59, 59, 999)
+      : new Date(`${cleanEnd}T23:59:59.999`);
+
   return {
     cleanStart,
     cleanEnd,
     endStringBound: cleanEnd + '\uf8ff',
-    startIso: `${cleanStart}T00:00:00.000Z`,
-    endIso: `${cleanEnd}T23:59:59.999Z`,
+    startIso: !isNaN(localStart.getTime()) ? localStart.toISOString() : `${cleanStart}T00:00:00.000Z`,
+    endIso: !isNaN(localEnd.getTime()) ? localEnd.toISOString() : `${cleanEnd}T23:59:59.999Z`,
   };
 };
 

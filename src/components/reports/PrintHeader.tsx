@@ -1,4 +1,5 @@
 import React from 'react';
+import { formatDateTime12 } from '../../utils/formatters';
 
 export interface PrintHeaderProps {
   title: string;
@@ -11,13 +12,7 @@ export const PrintHeader: React.FC<PrintHeaderProps> = ({
   dateRangeLabel,
   recordCount,
 }) => {
-  const printedAt = new Date().toLocaleString('en-PK', {
-    year: 'numeric',
-    month: 'short',
-    day: 'numeric',
-    hour: '2-digit',
-    minute: '2-digit',
-  });
+  const printedAt = formatDateTime12(new Date().toISOString());
 
   return (
     <div className="hidden print:block mb-6 pb-4 border-b-2 border-slate-900 break-inside-avoid">

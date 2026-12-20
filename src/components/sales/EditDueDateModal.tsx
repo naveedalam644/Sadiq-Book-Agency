@@ -3,6 +3,7 @@ import { X, Calendar, AlertTriangle, CheckCircle, ShieldAlert } from 'lucide-rea
 import type { SaleDocument } from '../../types/database';
 import { useAuth } from '../../hooks/useAuth';
 import { updateSaleDueDate } from '../../services/dueDateService';
+import { getInvoiceBusinessDate } from '../../utils/formatters';
 
 interface EditDueDateModalProps {
   isOpen: boolean;
@@ -24,7 +25,7 @@ export const EditDueDateModal: React.FC<EditDueDateModalProps> = ({
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  const saleDateOnly = sale ? (sale.saleDate || sale.createdAt).split('T')[0] : '';
+  const saleDateOnly = sale ? getInvoiceBusinessDate(sale) : '';
 
   useEffect(() => {
     if (sale) {

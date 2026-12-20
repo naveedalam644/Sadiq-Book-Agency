@@ -20,6 +20,8 @@ import type {
   StockMovementDocument,
   StockMovementReason,
 } from '../types/database';
+import { getInclusiveQueryBounds } from '../utils/datePresets';
+import { getBusinessTodayYMD, getInvoiceBusinessDate } from '../utils/formatters';
 
 export const PRODUCT_HISTORY_PAGE_SIZE = 25;
 
@@ -225,11 +227,11 @@ export const fetchProductSalesPage = async (
   }
 
   if (filters.startDate) {
-    const startIso = `${filters.startDate.split('T')[0]}T00:00:00.000Z`;
+    const { startIso } = getInclusiveQueryBounds(filters.startDate, filters.startDate);
     constraints.push(where('createdAt', '>=', startIso));
   }
   if (filters.endDate) {
-    const endIso = `${filters.endDate.split('T')[0]}T23:59:59.999Z`;
+    const { endIso } = getInclusiveQueryBounds(filters.endDate, filters.endDate);
     constraints.push(where('createdAt', '<=', endIso));
   }
 
@@ -262,7 +264,7 @@ export const fetchProductSalesPage = async (
         sales.push({
           saleId: sDoc.id,
           invoiceNo: sale.invoiceNo,
-          saleDate: sale.saleDate || (sale.createdAt ? sale.createdAt.split('T')[0] : 'Unknown'),
+          saleDate: getInvoiceBusinessDate(sale),
           createdAt: sale.createdAt || new Date().toISOString(),
           customerName: sale.customerName || 'Walk-in Customer',
           customerType: sale.customerType || 'parchon',
@@ -312,11 +314,11 @@ export const fetchProductPurchasesPage = async (
   ];
 
   if (filters.startDate) {
-    const startIso = `${filters.startDate.split('T')[0]}T00:00:00.000Z`;
+    const { startIso } = getInclusiveQueryBounds(filters.startDate, filters.startDate);
     constraints.push(where('createdAt', '>=', startIso));
   }
   if (filters.endDate) {
-    const endIso = `${filters.endDate.split('T')[0]}T23:59:59.999Z`;
+    const { endIso } = getInclusiveQueryBounds(filters.endDate, filters.endDate);
     constraints.push(where('createdAt', '<=', endIso));
   }
 
@@ -369,7 +371,7 @@ export const fetchProductPurchasesPage = async (
         purchases.push({
           purchaseId: purchase.id,
           purchaseInvoiceNo: purchase.purchaseInvoiceNo || 'N/A',
-          purchaseDate: purchase.purchaseDate || (purchase.createdAt ? purchase.createdAt.split('T')[0] : 'Unknown'),
+          purchaseDate: purchase.purchaseDate || (purchase.createdAt ? getBusinessTodayYMD(new Date(purchase.createdAt)) : 'Unknown'),
           createdAt: purchase.createdAt || mov.createdAt,
           supplierId: purchase.supplierId || 'Unknown',
           supplierName: purchase.supplierName || 'Unknown Supplier',
@@ -423,13 +425,15 @@ export const fetchProductReturnsPage = async (
       return;
     }
 
+    const resolvedReturnYMD =
+      ret.returnDate || (ret.createdAt ? getBusinessTodayYMD(new Date(ret.createdAt)) : '');
     if (filters.startDate) {
       const start = filters.startDate.split('T')[0];
-      if ((ret.returnDate || ret.createdAt.split('T')[0]) < start) return;
+      if (resolvedReturnYMD && resolvedReturnYMD < start) return;
     }
     if (filters.endDate) {
       const end = filters.endDate.split('T')[0];
-      if ((ret.returnDate || ret.createdAt.split('T')[0]) > end) return;
+      if (resolvedReturnYMD && resolvedReturnYMD > end) return;
     }
 
     const matchingItems = ret.items?.filter((i) => i.productId === productId) || [];
@@ -438,7 +442,7 @@ export const fetchProductReturnsPage = async (
         returnId: ret.id,
         returnNo: ret.returnNo,
         originalInvoiceNo: ret.originalInvoiceNo,
-        returnDate: ret.returnDate || (ret.createdAt ? ret.createdAt.split('T')[0] : 'Unknown'),
+        returnDate: resolvedReturnYMD || 'Unknown',
         createdAt: ret.createdAt || new Date().toISOString(),
         customerName: ret.customerName || 'Customer',
         customerId: ret.customerId,
@@ -466,11 +470,11 @@ export const fetchProductReturnsPage = async (
     }
 
     if (filters.startDate) {
-      const startIso = `${filters.startDate.split('T')[0]}T00:00:00.000Z`;
+      const { startIso } = getInclusiveQueryBounds(filters.startDate, filters.startDate);
       constraints.push(where('createdAt', '>=', startIso));
     }
     if (filters.endDate) {
-      const endIso = `${filters.endDate.split('T')[0]}T23:59:59.999Z`;
+      const { endIso } = getInclusiveQueryBounds(filters.endDate, filters.endDate);
       constraints.push(where('createdAt', '<=', endIso));
     }
 

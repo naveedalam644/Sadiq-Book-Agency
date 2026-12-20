@@ -21,6 +21,7 @@ import type {
   StockBatchDocument,
 } from '../types/database';
 import { logAuditEvent } from './auditService';
+import { getBusinessTodayYMD } from '../utils/formatters';
 import { INVENTORY_SUMMARY_DOC_ID } from './summaryService';
 import {
   STOCK_BATCHES_COLLECTION,
@@ -158,7 +159,7 @@ export const createPurchaseTransaction = async (
     paidAmount: paidAmt,
     remainingBalance,
     paymentMethod: input.paymentMethod,
-    purchaseDate: input.purchaseDate || now.split('T')[0],
+    purchaseDate: input.purchaseDate || getBusinessTodayYMD(),
     receivedByUserId: userId,
     notes: input.notes?.trim() || '',
     createdAt: now,
@@ -274,7 +275,7 @@ export const createPurchaseTransaction = async (
             productTitle: prodEntry.doc.title || item.productName,
             purchaseId: 'OPENING_STOCK',
             purchaseInvoiceNo: 'OPENING_STOCK',
-            purchaseDate: prodEntry.doc.createdAt ? prodEntry.doc.createdAt.split('T')[0] : '2020-01-01',
+            purchaseDate: prodEntry.doc.createdAt ? getBusinessTodayYMD(new Date(prodEntry.doc.createdAt)) : '2020-01-01',
             quantityPurchased: legacyQty,
             remainingQuantity: legacyQty,
             mrp: fallbackMrp,
@@ -299,7 +300,7 @@ export const createPurchaseTransaction = async (
         productTitle: item.productName,
         purchaseId: purchaseRef.id,
         purchaseInvoiceNo: cleanInvoiceNo,
-        purchaseDate: input.purchaseDate || now.split('T')[0],
+        purchaseDate: input.purchaseDate || getBusinessTodayYMD(),
         quantityPurchased: Number(item.quantity),
         remainingQuantity: Number(item.quantity),
         mrp: lineMrp,
@@ -716,7 +717,7 @@ export const updatePurchaseTransaction = async (
           productTitle: newEntry.item.productName,
           purchaseId: purchaseRef.id,
           purchaseInvoiceNo: cleanInvoiceNo,
-          purchaseDate: input.purchaseDate || now.split('T')[0],
+          purchaseDate: input.purchaseDate || getBusinessTodayYMD(),
           quantityPurchased: newQty,
           remainingQuantity: newQty,
           mrp: lineMrp,

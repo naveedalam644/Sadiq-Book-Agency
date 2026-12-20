@@ -35,11 +35,11 @@ assert.equal(getBusinessTodayYMD(localPreMidnight), '2026-11-29', '23:59:59 loca
 assert.equal(getBusinessTodayYMD(localPostMidnight), '2026-11-30', '00:00:01 local must roll over to 2026-11-30');
 console.log('[PASS] 1: Device local midnight & evening boundary checks passed (29 Nov 2026).');
 
-// 2. Date-only formatting must always render 29 Nov 2026 regardless of device timezone
-assert.equal(formatDate('2026-11-29'), '29 Nov 2026');
-assert.equal(formatDate(' 2026-11-29 '), '29 Nov 2026');
-assert.equal(formatDate(localEvening.toISOString()), '29 Nov 2026', 'Local 21:00 ISO timestamp must format as 29 Nov 2026 in device local timezone');
-console.log('[PASS] 2: formatDate handles YYYY-MM-DD and local-timezone timestamps accurately.');
+// 2. Date-only formatting must always render 29/11/2026 (DD/MM/YYYY) regardless of device timezone
+assert.equal(formatDate('2026-11-29'), '29/11/2026');
+assert.equal(formatDate(' 2026-11-29 '), '29/11/2026');
+assert.equal(formatDate(localEvening.toISOString()), '29/11/2026', 'Local 21:00 ISO timestamp must format as 29/11/2026 in device local timezone');
+console.log('[PASS] 2: formatDate handles YYYY-MM-DD and local-timezone timestamps accurately (DD/MM/YYYY).');
 
 // 3. Canonical invoice business date consistency across POS, Sales History, PDF, WhatsApp, modals
 const mockSale: SaleDocument = {
@@ -74,17 +74,17 @@ const mockSale: SaleDocument = {
 } as SaleDocument;
 
 assert.equal(getInvoiceBusinessDate(mockSale), '2026-11-29');
-assert.equal(formatDate(getInvoiceBusinessDate(mockSale)), '29 Nov 2026');
+assert.equal(formatDate(getInvoiceBusinessDate(mockSale)), '29/11/2026');
 assert.ok(
-  formatInvoiceDisplayDateTime(mockSale.saleDate, mockSale.createdAt, mockSale.invoiceNo).startsWith('29 Nov 2026'),
-  'Sales History display must start with 29 Nov 2026'
+  formatInvoiceDisplayDateTime(mockSale.saleDate, mockSale.createdAt, mockSale.invoiceNo).startsWith('29/11/2026'),
+  'Sales History display must start with 29/11/2026'
 );
 
 const pdfRaw = generateInvoicePdfRaw(mockSale);
-assert.ok(pdfRaw.includes('(29 Nov 2026)'), 'PDF invoice must contain 29 Nov 2026');
+assert.ok(pdfRaw.includes('(29/11/2026)'), 'PDF invoice must contain 29/11/2026');
 
 const waMsg = buildInvoiceWhatsAppMessage({ sale: mockSale });
-assert.ok(waMsg.includes('29 Nov 2026'), 'WhatsApp message must contain 29 Nov 2026');
+assert.ok(waMsg.includes('29/11/2026'), 'WhatsApp message must contain 29/11/2026');
 console.log('[PASS] 3: Invoice business date is identical across PDF, WhatsApp, Sales History, and modals.');
 
 // 4. Due date calculation

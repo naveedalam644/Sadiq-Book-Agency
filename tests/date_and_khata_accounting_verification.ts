@@ -316,10 +316,10 @@ runTest('1.3 getInvoiceBusinessDate extracts true date from invoice number (INV-
   assert.equal(getInvoiceBusinessDate(normalDoc), '2026-11-25');
 });
 
-runTest('1.4 formatDate formats date-only string without timezone day shift', () => {
-  assert.equal(formatDate('2026-11-26'), '26 Nov 2026');
-  assert.equal(formatDate('2026-11-27'), '27 Nov 2026');
-  assert.equal(formatDate('2026-01-01'), '01 Jan 2026');
+runTest('1.4 formatDate formats date-only string without timezone day shift (DD/MM/YYYY)', () => {
+  assert.equal(formatDate('2026-11-26'), '26/11/2026');
+  assert.equal(formatDate('2026-11-27'), '27/11/2026');
+  assert.equal(formatDate('2026-01-01'), '01/01/2026');
   assert.equal(formatDate(''), '—');
 });
 

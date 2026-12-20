@@ -17,7 +17,7 @@ import {
 import type { SaleDocument } from '../types/database';
 import { getSaleById } from '../services/saleService';
 import { getSaleByInvoiceNo } from '../services/saleHistoryService';
-import { formatDate, amountToWords, formatInvoiceDisplay } from '../utils/formatters';
+import { formatDate, amountToWords, formatInvoiceDisplay, getInvoiceBusinessDate } from '../utils/formatters';
 import { shouldShowItemDiscountPercentage, formatSaleItemDiscountPercent } from '../utils/invoiceDiscountDisplay';
 import { WhatsAppIcon } from '../components/common/WhatsAppIcon';
 import { generateInvoiceQrDataUrl } from '../utils/qrCodeHelper';
@@ -92,7 +92,7 @@ export const PublicInvoiceView: React.FC = () => {
     const text = encodeURIComponent(
       `*SADIQ BOOK AGENCY — INVOICE BILL*\n` +
       `Bill No: ${sale.invoiceNo}\n` +
-      `Date: ${formatDate(sale.saleDate)}\n` +
+      `Date: ${formatDate(getInvoiceBusinessDate(sale))}\n` +
       `Customer: ${sale.customerName || 'Valued Customer'}\n` +
       `Total Items: ${sale.items.length} (${sale.items.reduce((s, i) => s + (Number(i.quantity) || 0), 0)} units)\n` +
       `Grand Total: PKR ${sale.grandTotal.toFixed(2)}\n` +
@@ -222,7 +222,7 @@ export const PublicInvoiceView: React.FC = () => {
               <div className="flex items-center gap-2">
                 <Calendar className="w-4 h-4 text-[#071F49]" />
                 <span className="text-slate-500">Date:</span>
-                <span className="font-bold text-slate-800">{formatDate(sale.saleDate)}</span>
+                <span className="font-bold text-slate-800">{formatDate(getInvoiceBusinessDate(sale))}</span>
               </div>
               <div className="flex items-center gap-2">
                 <Clock className="w-4 h-4 text-[#071F49]" />

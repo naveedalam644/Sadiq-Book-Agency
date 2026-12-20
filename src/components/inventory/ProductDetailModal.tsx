@@ -4,7 +4,7 @@ import { Modal } from '../common/Modal';
 import { Badge } from '../common/Badge';
 import { Button } from '../common/Button';
 import type { ProductDocument, StockBatchDocument } from '../../types/database';
-import { formatCurrency, formatNumber } from '../../utils/formatters';
+import { formatCurrency, formatNumber, formatDate, formatDateTime12 } from '../../utils/formatters';
 import { getActiveBatchesForProduct, calculateProductValuationFromBatches } from '../../services/stockBatchService';
 
 export interface ProductDetailModalProps {
@@ -59,7 +59,7 @@ export const ProductDetailModal: React.FC<ProductDetailModalProps> = ({
         <div className="flex items-center justify-between w-full">
           <div className="text-xs text-slate-500 flex items-center gap-1.5">
             <Calendar className="w-3.5 h-3.5" />
-            <span>Updated: {new Date(product.updatedAt).toLocaleDateString()}</span>
+            <span>Updated: {formatDateTime12(product.updatedAt)}</span>
           </div>
           <div className="flex items-center gap-2">
             <Button variant="outline" size="sm" onClick={onClose}>
@@ -321,7 +321,7 @@ export const ProductDetailModal: React.FC<ProductDetailModalProps> = ({
                   {activeBatches.map((batch) => (
                     <tr key={batch.id} className="hover:bg-amber-100/30">
                       <td className="px-2.5 py-1.5 font-mono text-slate-600">
-                        {batch.purchaseDate || batch.createdAt.split('T')[0]}
+                        {formatDate(batch.purchaseDate || batch.createdAt)}
                       </td>
                       <td className="px-2.5 py-1.5 font-medium text-slate-800">
                         {batch.batchType === 'opening' ? 'Opening Legacy Stock' : batch.purchaseInvoiceNo}

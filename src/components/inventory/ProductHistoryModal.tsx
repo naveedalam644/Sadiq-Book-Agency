@@ -35,6 +35,7 @@ import {
   type ProductHistoryFilters,
 } from '../../services/productHistoryService';
 import { formatCurrency, formatNumber } from '../../utils/money';
+import { formatDate, formatDateTime12 } from '../../utils/formatters';
 
 export interface ProductHistoryModalProps {
   isOpen: boolean;
@@ -660,9 +661,7 @@ export const ProductHistoryModal: React.FC<ProductHistoryModalProps> = ({
                           paginatedSales.map((sale, idx) => (
                             <tr key={`${sale.saleId}-${idx}`} className="hover:bg-slate-50/80 transition-colors">
                               <td className="py-2.5 px-3 text-slate-600 whitespace-nowrap">
-                                {new Date(sale.createdAt || sale.saleDate).toLocaleDateString('en-PK', {
-                                  dateStyle: 'short',
-                                })}
+                                {formatDate(sale.saleDate || sale.createdAt)}
                               </td>
                               <td className="py-2.5 px-3 font-mono font-bold text-slate-900 whitespace-nowrap">
                                 {sale.invoiceNo}
@@ -797,9 +796,7 @@ export const ProductHistoryModal: React.FC<ProductHistoryModalProps> = ({
                           paginatedPurchases.map((pur, idx) => (
                             <tr key={`${pur.purchaseId}-${idx}`} className="hover:bg-slate-50/80 transition-colors">
                               <td className="py-2.5 px-3 text-slate-600 whitespace-nowrap">
-                                {new Date(pur.createdAt || pur.purchaseDate).toLocaleDateString('en-PK', {
-                                  dateStyle: 'short',
-                                })}
+                                {formatDate(pur.purchaseDate || pur.createdAt)}
                               </td>
                               <td className="py-2.5 px-3 font-mono font-bold text-slate-900 whitespace-nowrap">
                                 {pur.purchaseInvoiceNo}
@@ -930,9 +927,7 @@ export const ProductHistoryModal: React.FC<ProductHistoryModalProps> = ({
                             paginatedReturns.map((ret, idx) => (
                               <tr key={`${ret.returnId}-${idx}`} className="hover:bg-slate-50/80 transition-colors">
                                 <td className="py-2.5 px-3 text-slate-600 whitespace-nowrap">
-                                  {new Date(ret.createdAt || ret.returnDate).toLocaleDateString('en-PK', {
-                                    dateStyle: 'short',
-                                  })}
+                                  {formatDate(ret.returnDate || ret.createdAt)}
                                 </td>
                                 <td className="py-2.5 px-3 font-mono font-bold text-slate-900 whitespace-nowrap">
                                   {ret.returnNo}
@@ -1097,10 +1092,7 @@ export const ProductHistoryModal: React.FC<ProductHistoryModalProps> = ({
                                   {mov.referenceDocId || mov.id}
                                 </span>
                                 <span className="text-[10px] text-slate-400">
-                                  {new Date(mov.createdAt).toLocaleDateString('en-PK', {
-                                    dateStyle: 'medium',
-                                    timeStyle: 'short',
-                                  })}
+                                  {formatDateTime12(mov.createdAt)}
                                 </span>
                                 <span className="px-1.5 py-0.2 rounded text-[9px] font-bold uppercase bg-slate-100 text-slate-700">
                                   {mov.reason.replace('_', ' ')}

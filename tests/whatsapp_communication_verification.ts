@@ -196,7 +196,7 @@ runTest('Builds complete commercial invoice WhatsApp message', () => {
   assert.ok(msg.includes('PKR 6,500'));
   assert.ok(msg.includes('PKR 5,000'));
   assert.ok(msg.includes('PKR 1,500'));
-  assert.ok(msg.includes('Nov 2026'));
+  assert.ok(msg.includes('/11/2026'));
   assert.ok(msg.includes(STORE_CONTACT_DETAILS.name));
   assert.ok(msg.includes(STORE_CONTACT_DETAILS.address));
   assert.ok(msg.includes('0344-9633526'));
@@ -240,7 +240,7 @@ runTest('Builds outstanding balance payment reminder message', () => {
 
   assert.ok(msg.includes('Assalam-o-Alaikum *Swat Model School*'));
   assert.ok(msg.includes('PKR 84,500'));
-  assert.ok(msg.includes('Nov 2026'));
+  assert.ok(msg.includes('/11/2026'));
   assert.ok(msg.includes('earliest convenience'));
 });
 

@@ -16,6 +16,7 @@ import type {
   RoughBillType,
 } from '../types/database';
 import { logAuditEvent } from './auditService';
+import { getBusinessTodayYMD } from '../utils/formatters';
 
 export const ROUGH_BILLS_COLLECTION = 'roughBills';
 
@@ -167,7 +168,7 @@ export const saveRoughBill = async (
 
   const grandTotal = Math.max(0, Math.round((subtotal - totalDiscount) * 100) / 100);
   const now = new Date().toISOString();
-  const billDate = input.date || now.split('T')[0];
+  const billDate = input.date || getBusinessTodayYMD();
 
   const docId = input.id || doc(collection(db, ROUGH_BILLS_COLLECTION)).id;
   const billRef = doc(db, ROUGH_BILLS_COLLECTION, docId);

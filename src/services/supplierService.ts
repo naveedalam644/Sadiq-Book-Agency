@@ -19,6 +19,7 @@ import type { SupplierDocument, PurchaseDocument, PaymentDocument } from '../typ
 import type { RecordSupplierPaymentInput } from '../types/reports';
 import { logAuditEvent } from './auditService';
 import { updateInventorySummaryDeltas } from './summaryService';
+import { getBusinessTodayYMD } from '../utils/formatters';
 
 export interface SupplierFilters {
   status?: 'all' | 'active' | 'inactive';
@@ -346,7 +347,7 @@ export const recordSupplierPaymentTransaction = async (
   const supplierRef = doc(db, 'suppliers', input.supplierId);
   const paymentRef = doc(collection(db, 'payments'));
   const now = new Date().toISOString();
-  const paymentDate = input.paymentDate || now.split('T')[0];
+  const paymentDate = input.paymentDate || getBusinessTodayYMD();
 
   const receiptNo =
     input.receiptNo?.trim() ||

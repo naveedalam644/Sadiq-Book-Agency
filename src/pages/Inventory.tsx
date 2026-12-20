@@ -49,7 +49,7 @@ import {
   type StockMovementFilters,
 } from '../services/stockService';
 import { getInventorySummary } from '../services/summaryService';
-import { formatCurrency, formatNumber } from '../utils/formatters';
+import { formatCurrency, formatNumber, formatDateTime12 } from '../utils/formatters';
 import { sortProductsByClassSequence } from '../utils/purchaseFormHelpers';
 
 export const Inventory: React.FC = () => {
@@ -491,7 +491,7 @@ export const Inventory: React.FC = () => {
       header: 'Timestamp',
       render: (row) => (
         <span className="text-xs text-slate-600 font-mono">
-          {new Date(row.createdAt).toLocaleDateString()} {new Date(row.createdAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
+          {formatDateTime12(row.createdAt)}
         </span>
       ),
     },

@@ -859,7 +859,7 @@ export const SalesHistory: React.FC = () => {
                       <span>Admin Due Date Override:</span>
                     </div>
                     <div>New Due Date: <span className="font-semibold">{selectedSale.dueDateOverride.newDueDate}</span> (Previous: {selectedSale.dueDateOverride.previousDueDate || 'none'})</div>
-                    <div>By: {selectedSale.dueDateOverride.overriddenByEmail || selectedSale.dueDateOverride.overriddenByUserId} on {new Date(selectedSale.dueDateOverride.overriddenAt).toLocaleString()}</div>
+                    <div>By: {selectedSale.dueDateOverride.overriddenByEmail || selectedSale.dueDateOverride.overriddenByUserId} on {formatDateTime12(selectedSale.dueDateOverride.overriddenAt)}</div>
                     <div>Reason: <span className="italic">{selectedSale.dueDateOverride.reason}</span></div>
                   </div>
                 )}
