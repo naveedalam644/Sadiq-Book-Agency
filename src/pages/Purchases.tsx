@@ -26,7 +26,7 @@ import {
 } from '../services/purchaseService';
 import { getActiveSuppliersForDropdown } from '../services/supplierService';
 import { getProductsPaginated } from '../services/productService';
-import { formatCurrency, formatNumber } from '../utils/formatters';
+import { formatCurrency, formatNumber, formatDate } from '../utils/formatters';
 
 export const Purchases: React.FC = () => {
   const { currentUser } = useAuth();
@@ -37,12 +37,15 @@ export const Purchases: React.FC = () => {
   const [filters, setFilters] = useState<PurchaseFilters>({
     supplierId: 'all',
     paymentMethod: 'all',
+    startDate: '',
+    endDate: '',
     searchTerm: '',
   });
 
   const [cursor, setCursor] = useState<any>(null);
   const [cursorHistory, setCursorHistory] = useState<any[]>([]);
   const [hasMore, setHasMore] = useState(false);
+  const [isSearchMode, setIsSearchMode] = useState(false);
 
   // Suppliers & Products for purchase intake form
   const [suppliers, setSuppliers] = useState<SupplierDocument[]>([]);
@@ -68,6 +71,13 @@ export const Purchases: React.FC = () => {
     });
   }, []);
 
+  // Load suppliers on mount for filter dropdown
+  useEffect(() => {
+    getActiveSuppliersForDropdown()
+      .then((list) => setSuppliers(list))
+      .catch((err) => console.error('Failed to load suppliers filter:', err));
+  }, []);
+
   // Load suppliers and initial products for modal dropdown on-demand
   const loadPrerequisites = useCallback(async () => {
     try {
@@ -89,6 +99,7 @@ export const Purchases: React.FC = () => {
         const res = await getPurchasesPaginated(filtersToUse, cur);
         setPurchases(res.purchases);
         setHasMore(res.hasMore);
+        setIsSearchMode(Boolean(res.isSearchMode));
         setCursor(res.lastDoc);
 
         if (isNext && cur) {
@@ -178,7 +189,7 @@ export const Purchases: React.FC = () => {
             {row.purchaseInvoiceNo}
           </span>
           <span className="text-[11px] text-slate-400 block mt-0.5">
-            {row.purchaseDate}
+            {formatDate(row.purchaseDate)}
           </span>
         </div>
       ),
@@ -327,17 +338,37 @@ export const Purchases: React.FC = () => {
       </div>
 
       {/* Filters */}
-      <div className="p-4 bg-white border border-slate-200/90 rounded-2xl shadow-xs flex flex-col md:flex-row gap-3 items-center justify-between">
-        <div className="w-full md:max-w-md">
+      <div className="p-4 bg-white border border-slate-200/90 rounded-2xl shadow-xs flex flex-col lg:flex-row gap-3 items-stretch lg:items-center justify-between">
+        <div className="w-full lg:max-w-sm">
           <SearchInput
-            placeholder="Search by invoice #, supplier, or product title..."
+            placeholder="Search invoice #, ID, supplier, publisher, or book..."
             value={filters.searchTerm}
             onSearch={handleSearch}
           />
         </div>
 
-        <div className="flex items-center gap-3 w-full md:w-auto flex-wrap">
+        <div className="flex items-center gap-2.5 w-full lg:w-auto flex-wrap">
           <select
+            aria-label="Filter by Supplier"
+            className="text-xs border border-slate-300 rounded-xl px-3 py-2.5 bg-white text-slate-800 focus:outline-none focus:border-[#F5B51B]"
+            value={filters.supplierId || 'all'}
+            onChange={(e) => {
+              const val = e.target.value;
+              setFilters((prev) =>
+                prev.supplierId === val ? prev : { ...prev, supplierId: val }
+              );
+            }}
+          >
+            <option value="all">All Suppliers</option>
+            {suppliers.map((sup) => (
+              <option key={sup.id} value={sup.id}>
+                {sup.companyName}
+              </option>
+            ))}
+          </select>
+
+          <select
+            aria-label="Filter by Payment Mode"
             className="text-xs border border-slate-300 rounded-xl px-3 py-2.5 bg-white text-slate-800 focus:outline-none focus:border-[#F5B51B]"
             value={filters.paymentMethod}
             onChange={(e) => {
@@ -352,6 +383,52 @@ export const Purchases: React.FC = () => {
             <option value="bank_transfer">Bank Transfer / Cheque</option>
             <option value="credit">Supplier Credit</option>
           </select>
+
+          <div className="flex items-center gap-1.5 text-xs">
+            <input
+              type="date"
+              aria-label="From Purchase Date"
+              className="text-xs border border-slate-300 rounded-xl px-2.5 py-2 bg-white text-slate-800 focus:outline-none focus:border-[#F5B51B]"
+              value={filters.startDate || ''}
+              onChange={(e) => {
+                const val = e.target.value;
+                setFilters((prev) => ({ ...prev, startDate: val }));
+              }}
+            />
+            <span className="text-slate-400">to</span>
+            <input
+              type="date"
+              aria-label="To Purchase Date"
+              className="text-xs border border-slate-300 rounded-xl px-2.5 py-2 bg-white text-slate-800 focus:outline-none focus:border-[#F5B51B]"
+              value={filters.endDate || ''}
+              onChange={(e) => {
+                const val = e.target.value;
+                setFilters((prev) => ({ ...prev, endDate: val }));
+              }}
+            />
+          </div>
+
+          {(filters.supplierId !== 'all' ||
+            filters.paymentMethod !== 'all' ||
+            Boolean(filters.startDate) ||
+            Boolean(filters.endDate) ||
+            Boolean(filters.searchTerm)) && (
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() =>
+                setFilters({
+                  supplierId: 'all',
+                  paymentMethod: 'all',
+                  startDate: '',
+                  endDate: '',
+                  searchTerm: '',
+                })
+              }
+            >
+              Reset
+            </Button>
+          )}
         </div>
       </div>
 
@@ -366,31 +443,37 @@ export const Purchases: React.FC = () => {
 
       {/* Pagination */}
       <div className="flex items-center justify-between px-2 text-xs text-slate-500">
-        <span>Showing {purchases.length} invoices (Page size: 25)</span>
-        <div className="flex items-center gap-2">
-          <Button
-            variant="outline"
-            size="sm"
-            disabled={cursorHistory.length === 0 || loading}
-            onClick={() => {
-              const newHist = [...cursorHistory];
-              newHist.pop();
-              const prevCur = newHist[newHist.length - 1] || null;
-              setCursorHistory(newHist);
-              loadPurchases(prevCur, false);
-            }}
-          >
-            Previous
-          </Button>
-          <Button
-            variant="outline"
-            size="sm"
-            disabled={!hasMore || loading}
-            onClick={() => loadPurchases(cursor, true)}
-          >
-            Next Page
-          </Button>
-        </div>
+        <span>
+          {isSearchMode
+            ? `Showing all ${purchases.length} matching invoices`
+            : `Showing ${purchases.length} invoices (Page size: 25)`}
+        </span>
+        {!isSearchMode && (
+          <div className="flex items-center gap-2">
+            <Button
+              variant="outline"
+              size="sm"
+              disabled={cursorHistory.length === 0 || loading}
+              onClick={() => {
+                const newHist = [...cursorHistory];
+                newHist.pop();
+                const prevCur = newHist[newHist.length - 1] || null;
+                setCursorHistory(newHist);
+                loadPurchases(prevCur, false);
+              }}
+            >
+              Previous
+            </Button>
+            <Button
+              variant="outline"
+              size="sm"
+              disabled={!hasMore || loading}
+              onClick={() => loadPurchases(cursor, true)}
+            >
+              Next Page
+            </Button>
+          </div>
+        )}
       </div>
 
       {/* Form Modal */}

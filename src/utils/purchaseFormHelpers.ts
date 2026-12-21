@@ -1,6 +1,9 @@
 import type {
   ProductDocument,
   ItemClassification,
+  PurchaseDocument,
+  SupplierDocument,
+  PaymentDocument,
 } from '../types/database';
 
 export interface PurchaseItemRow {
@@ -901,4 +904,253 @@ export const updatePurchaseItemField = (
   }
 
   return updated;
+};
+
+export interface PurchaseFilterCriteria {
+  supplierId?: string | 'all';
+  paymentMethod?: string | 'all';
+  startDate?: string;
+  endDate?: string;
+  searchTerm?: string;
+}
+
+/**
+ * Normalizes search tokens so spacing/hyphen variants such as "Al Gaba" vs "Al-Gaba"
+ * or "PUR-2026-3451" vs "PUR 2026 3451" match reliably across Purchases and Suppliers.
+ */
+export const normalizePurchaseSearchText = (value?: string): string => {
+  if (!value) return '';
+  return String(value)
+    .toLowerCase()
+    .replace(/[-_\s]+/g, ' ')
+    .trim();
+};
+
+/**
+ * Checks whether a Purchase document matches a normalized search query across
+ * document ID, invoice number, supplier name, item title, item publisher, SKU, and series.
+ */
+export const matchesPurchaseSearchTerm = (
+  purchase: Pick<PurchaseDocument, 'purchaseInvoiceNo' | 'supplierName' | 'items'> & { id?: string },
+  searchTerm?: string
+): boolean => {
+  const normalizedQuery = normalizePurchaseSearchText(searchTerm);
+  if (!normalizedQuery) return true;
+  const compactQuery = normalizedQuery.replace(/\s+/g, '');
+
+  const fields: string[] = [
+    purchase.id || '',
+    purchase.purchaseInvoiceNo || '',
+    purchase.supplierName || '',
+  ];
+
+  for (const item of purchase.items || []) {
+    if (item.productName) fields.push(item.productName);
+    if (item.publisherName) fields.push(item.publisherName);
+    if (item.sku) fields.push(item.sku);
+    if (item.seriesName) fields.push(item.seriesName);
+  }
+
+  return fields.some((raw) => {
+    const norm = normalizePurchaseSearchText(raw);
+    if (!norm) return false;
+    if (norm.includes(normalizedQuery)) return true;
+    return norm.replace(/\s+/g, '').includes(compactQuery);
+  });
+};
+
+/**
+ * Evaluates all active Purchase Intake filters (supplier, payment mode, date bounds, search).
+ */
+export const matchesPurchaseFilters = (
+  purchase: PurchaseDocument,
+  filters: PurchaseFilterCriteria = {}
+): boolean => {
+  if (filters.supplierId && filters.supplierId !== 'all' && purchase.supplierId !== filters.supplierId) {
+    return false;
+  }
+
+  if (filters.paymentMethod && filters.paymentMethod !== 'all' && purchase.paymentMethod !== filters.paymentMethod) {
+    return false;
+  }
+
+  const purchaseYmd = String(purchase.purchaseDate || '').slice(0, 10);
+  if (filters.startDate && (!purchaseYmd || purchaseYmd < filters.startDate)) {
+    return false;
+  }
+  if (filters.endDate && (!purchaseYmd || purchaseYmd > filters.endDate)) {
+    return false;
+  }
+
+  if (filters.searchTerm && filters.searchTerm.trim()) {
+    return matchesPurchaseSearchTerm(purchase, filters.searchTerm);
+  }
+
+  return true;
+};
+
+/**
+ * Deduplicates by purchase ID, applies all active search/filter criteria, and sorts
+ * newest-first (createdAt descending, fallback to purchaseDate descending, then id).
+ */
+export const filterAndSortPurchases = (
+  purchases: PurchaseDocument[],
+  filters: PurchaseFilterCriteria = {}
+): PurchaseDocument[] => {
+  const uniqueById = new Map<string, PurchaseDocument>();
+  for (const p of purchases) {
+    if (p && p.id && !uniqueById.has(p.id)) {
+      uniqueById.set(p.id, p);
+    }
+  }
+
+  const matched = Array.from(uniqueById.values()).filter((p) =>
+    matchesPurchaseFilters(p, filters)
+  );
+
+  matched.sort((a, b) => {
+    const timeA = new Date(a.createdAt || a.purchaseDate).getTime();
+    const timeB = new Date(b.createdAt || b.purchaseDate).getTime();
+    if (timeB !== timeA) return timeB - timeA;
+    return b.id.localeCompare(a.id);
+  });
+
+  return matched;
+};
+
+/**
+ * Enforces payment mode consistency for purchase intake:
+ * - 'cash' ("Paid in Full") always settles full grandTotal (remainingBalance = 0).
+ * - 'credit' / 'bank_transfer' settles paidAmount cleanly and leaves any unpaid remainder.
+ */
+export const resolvePurchasePaidAndRemaining = (
+  grandTotal: number,
+  paidAmount: number,
+  paymentMethod: 'cash' | 'bank_transfer' | 'credit'
+): { paidAmount: number; remainingBalance: number } => {
+  const safeGrandTotal = roundPurchaseLineTotal(Math.max(0, Number(grandTotal) || 0));
+  if (paymentMethod === 'cash') {
+    return { paidAmount: safeGrandTotal, remainingBalance: 0 };
+  }
+  const safePaid = roundPurchaseLineTotal(Math.max(0, Number(paidAmount) || 0));
+  const remainingBalance = roundPurchaseLineTotal(Math.max(0, safeGrandTotal - safePaid));
+  return { paidAmount: safePaid, remainingBalance };
+};
+
+export interface SupplierLedgerReconciliation {
+  supplierId: string;
+  supplierName: string;
+  billCount: number;
+  totalUnits: number;
+  totalPurchased: number;
+  cashBillCount: number;
+  cashTotal: number;
+  creditBillCount: number;
+  creditTotal: number;
+  bankTransferBillCount: number;
+  bankTransferTotal: number;
+  paidAtPurchaseTotal: number;
+  openBillsRemainingTotal: number;
+  settlementPaymentsCount: number;
+  settlementPaymentsTotal: number;
+  expectedPayableBalance: number;
+  recordedCurrentBalance: number;
+  variance: number;
+  isReconciled: boolean;
+  anomalousCashBills: Array<{
+    id: string;
+    purchaseInvoiceNo: string;
+    grandTotal: number;
+    paidAmount: number;
+    remainingBalance: number;
+  }>;
+}
+
+/**
+ * Reconciles a Supplier's ledger balance from raw purchase invoices and supplier settlement payments.
+ */
+export const reconcileSupplierAccountTotals = (
+  supplier: Pick<SupplierDocument, 'id' | 'companyName' | 'currentBalance'>,
+  purchases: PurchaseDocument[],
+  payments: PaymentDocument[] = []
+): SupplierLedgerReconciliation => {
+  const supplierPurchases = purchases.filter((p) => p.supplierId === supplier.id);
+  const supplierPayments = payments.filter(
+    (p) => p.targetType === 'supplier_payable' && p.referenceId === supplier.id
+  );
+
+  let totalUnits = 0;
+  let totalPurchased = 0;
+  let cashBillCount = 0;
+  let cashTotal = 0;
+  let creditBillCount = 0;
+  let creditTotal = 0;
+  let bankTransferBillCount = 0;
+  let bankTransferTotal = 0;
+  let paidAtPurchaseTotal = 0;
+  let openBillsRemainingTotal = 0;
+  const anomalousCashBills: SupplierLedgerReconciliation['anomalousCashBills'] = [];
+
+  for (const p of supplierPurchases) {
+    const gt = roundPurchaseLineTotal(Number(p.grandTotal || 0));
+    const paid = roundPurchaseLineTotal(Number(p.paidAmount || 0));
+    const rem = roundPurchaseLineTotal(Number(p.remainingBalance || 0));
+
+    totalPurchased += gt;
+    paidAtPurchaseTotal += paid;
+    openBillsRemainingTotal += rem;
+    totalUnits += (p.items || []).reduce((s, it) => s + Number(it.quantity || 0), 0);
+
+    if (p.paymentMethod === 'cash') {
+      cashBillCount += 1;
+      cashTotal += gt;
+      if (rem > 0.005) {
+        anomalousCashBills.push({
+          id: p.id,
+          purchaseInvoiceNo: p.purchaseInvoiceNo,
+          grandTotal: gt,
+          paidAmount: paid,
+          remainingBalance: rem,
+        });
+      }
+    } else if (p.paymentMethod === 'bank_transfer') {
+      bankTransferBillCount += 1;
+      bankTransferTotal += gt;
+    } else {
+      creditBillCount += 1;
+      creditTotal += gt;
+    }
+  }
+
+  const settlementPaymentsTotal = roundPurchaseLineTotal(
+    supplierPayments.reduce((s, p) => s + Number(p.amount || 0), 0)
+  );
+  const expectedPayableBalance = roundPurchaseLineTotal(
+    Math.max(0, roundPurchaseLineTotal(openBillsRemainingTotal) - settlementPaymentsTotal)
+  );
+  const recordedCurrentBalance = roundPurchaseLineTotal(Number(supplier.currentBalance || 0));
+  const variance = roundPurchaseLineTotal(recordedCurrentBalance - expectedPayableBalance);
+
+  return {
+    supplierId: supplier.id,
+    supplierName: supplier.companyName,
+    billCount: supplierPurchases.length,
+    totalUnits,
+    totalPurchased: roundPurchaseLineTotal(totalPurchased),
+    cashBillCount,
+    cashTotal: roundPurchaseLineTotal(cashTotal),
+    creditBillCount,
+    creditTotal: roundPurchaseLineTotal(creditTotal),
+    bankTransferBillCount,
+    bankTransferTotal: roundPurchaseLineTotal(bankTransferTotal),
+    paidAtPurchaseTotal: roundPurchaseLineTotal(paidAtPurchaseTotal),
+    openBillsRemainingTotal: roundPurchaseLineTotal(openBillsRemainingTotal),
+    settlementPaymentsCount: supplierPayments.length,
+    settlementPaymentsTotal,
+    expectedPayableBalance,
+    recordedCurrentBalance,
+    variance,
+    isReconciled: Math.abs(variance) < 0.01,
+    anomalousCashBills,
+  };
 };

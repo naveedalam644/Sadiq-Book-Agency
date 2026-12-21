@@ -6,6 +6,7 @@ import { Button } from '../common/Button';
 import type { SupplierDocument, PurchaseDocument } from '../../types/database';
 import { getSupplierPurchases } from '../../services/supplierService';
 import { formatCurrency, formatDate } from '../../utils/formatters';
+import { reconcileSupplierAccountTotals } from '../../utils/purchaseFormHelpers';
 
 export interface SupplierDetailModalProps {
   isOpen: boolean;
@@ -30,7 +31,7 @@ export const SupplierDetailModal: React.FC<SupplierDetailModalProps> = ({
   useEffect(() => {
     if (supplier && isOpen) {
       setLoadingPurchases(true);
-      getSupplierPurchases(supplier.id, 15)
+      getSupplierPurchases(supplier.id, 500)
         .then((data) => setPurchases(data))
         .catch((err) => console.error('Failed to load purchases:', err))
         .finally(() => setLoadingPurchases(false));
@@ -40,6 +41,8 @@ export const SupplierDetailModal: React.FC<SupplierDetailModalProps> = ({
   }, [supplier, isOpen]);
 
   if (!supplier) return null;
+
+  const reconciliation = reconcileSupplierAccountTotals(supplier, purchases);
 
   return (
     <Modal
@@ -143,12 +146,19 @@ export const SupplierDetailModal: React.FC<SupplierDetailModalProps> = ({
 
         {/* Purchase Invoices History */}
         <div>
-          <div className="flex items-center justify-between mb-2.5">
+          <div className="flex items-center justify-between mb-2.5 flex-wrap gap-2">
             <h4 className="text-xs font-bold uppercase tracking-wider text-slate-700 flex items-center gap-1.5">
               <Receipt className="w-4 h-4 text-[#071F49]" />
               Purchase History References ({purchases.length})
             </h4>
-            <span className="text-[11px] text-slate-400">Past stock shipments</span>
+            {purchases.length > 0 ? (
+              <span className="text-[11px] text-slate-500 font-medium">
+                Billed: {formatCurrency(reconciliation.totalPurchased)} | Open Bills:{' '}
+                {formatCurrency(reconciliation.openBillsRemainingTotal)}
+              </span>
+            ) : (
+              <span className="text-[11px] text-slate-400">Past stock shipments</span>
+            )}
           </div>
 
           {loadingPurchases ? (

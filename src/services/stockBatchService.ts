@@ -15,7 +15,11 @@ import type {
 } from '../types/database';
 
 export const roundMoney = (val: number): number =>
-  Math.round((Number(val) || 0) * 100) / 100;
+  Math.round(((Number(val) || 0) + Number.EPSILON * Math.max(1, Math.abs(Number(val) || 0))) * 100) / 100;
+
+export const roundUnitCost = (val: number): number =>
+  Math.round(((Number(val) || 0) + Number.EPSILON * Math.max(1, Math.abs(Number(val) || 0))) * 1_000_000) /
+  1_000_000;
 
 export const STOCK_BATCHES_COLLECTION = 'stockBatches';
 
@@ -222,8 +226,7 @@ export const depleteFifoBatchesInTransaction = (
     const fallbackMrp = Number(productDoc.retailPrice) || fallbackCost;
     const fallbackPubDisc = Number(productDoc.publisherDiscountPercent) || 0;
     const deduct = Math.min(neededQty, unallocatedLegacy);
-    const lineCogs = roundMoney(deduct * fallbackCost);
-    totalCogs = roundMoney(totalCogs + lineCogs);
+    totalCogs += deduct * fallbackCost;
     neededQty -= deduct;
 
     depletedBatches.push({
@@ -267,9 +270,8 @@ export const depleteFifoBatchesInTransaction = (
     const deduct = Math.min(neededQty, currentBatch.remainingQuantity);
     const newRemaining = currentBatch.remainingQuantity - deduct;
     const batchCost = Number(currentBatch.unitCost) || 0;
-    const lineCogs = roundMoney(deduct * batchCost);
 
-    totalCogs = roundMoney(totalCogs + lineCogs);
+    totalCogs += deduct * batchCost;
     neededQty -= deduct;
 
     depletedBatches.push({
@@ -304,8 +306,7 @@ export const depleteFifoBatchesInTransaction = (
 
     const existingOpeningBatch = batchSnapshotMap?.get(openingBatchId);
     const deduct = neededQty;
-    const lineCogs = roundMoney(deduct * fallbackCost);
-    totalCogs = roundMoney(totalCogs + lineCogs);
+    totalCogs += deduct * fallbackCost;
 
     depletedBatches.push({
       batchId: openingBatchId,
@@ -361,12 +362,13 @@ export const depleteFifoBatchesInTransaction = (
     neededQty = 0;
   }
 
+  const roundedTotalCogs = roundMoney(totalCogs);
   const effectiveUnitCost =
-    quantityToDeplete > 0 ? roundMoney(totalCogs / quantityToDeplete) : 0;
+    quantityToDeplete > 0 ? roundUnitCost(totalCogs / quantityToDeplete) : 0;
 
   return {
     depletedBatches,
-    totalCogs,
+    totalCogs: roundedTotalCogs,
     effectiveUnitCost,
   };
 };
@@ -594,7 +596,7 @@ export const calculateProductValuationFromBatches = (
     if (b.remainingQuantity > 0) {
       const activeQty = Number(b.remainingQuantity);
       const unitCost = Number(b.unitCost) || 0;
-      totalValuation = roundMoney(totalValuation + activeQty * unitCost);
+      totalValuation += activeQty * unitCost;
       batchQtySum += activeQty;
     }
   }
@@ -603,7 +605,7 @@ export const calculateProductValuationFromBatches = (
   if (batchQtySum < currentStock) {
     const unallocated = currentStock - batchQtySum;
     const fallbackCost = Number(product.costPrice) || 0;
-    totalValuation = roundMoney(totalValuation + unallocated * fallbackCost);
+    totalValuation += unallocated * fallbackCost;
   }
 
   return roundMoney(totalValuation);

@@ -1287,8 +1287,14 @@ export const PurchaseFormModal: React.FC<PurchaseFormModalProps> = ({
               type="number"
               min="0"
               step="any"
-              value={paidAmount}
+              value={paymentMethod === 'cash' ? grandTotal : paidAmount}
+              disabled={paymentMethod === 'cash'}
               onChange={(e) => setPaidAmount(e.target.value === '' ? '' : parseFloat(e.target.value))}
+              helperText={
+                paymentMethod === 'cash'
+                  ? 'Cash Tender automatically pays the full Grand Total (no Supplier Credit balance added).'
+                  : undefined
+              }
             />
 
             <Input

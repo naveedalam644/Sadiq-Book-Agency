@@ -81,6 +81,11 @@ import type {
 import { getInclusiveQueryBounds } from '../utils/datePresets';
 import { roundMoney, safeDivide, calculatePercentage } from '../utils/money';
 import { EXPENSE_CATEGORY_LABELS, ALL_EXPENSE_CATEGORIES } from './expenseService';
+import {
+  matchesPurchaseSearchTerm,
+  normalizePurchaseSearchText,
+} from '../utils/purchaseFormHelpers';
+import { resolveSaleItemCogs } from '../utils/publisherAnalyticsHelpers';
 
 // Cache TTL: 5 minutes
 const CACHE_TTL_MS = 5 * 60 * 1000;
@@ -506,12 +511,8 @@ export const getPurchaseReport = async (
   }
 
   if (filters.searchTerm && filters.searchTerm.trim()) {
-    const term = filters.searchTerm.trim().toLowerCase();
-    filteredPurchases = filteredPurchases.filter(
-      (p) =>
-        p.purchaseInvoiceNo.toLowerCase().includes(term) ||
-        p.supplierName.toLowerCase().includes(term) ||
-        p.items.some((it) => it.productName.toLowerCase().includes(term))
+    filteredPurchases = filteredPurchases.filter((p) =>
+      matchesPurchaseSearchTerm(p, filters.searchTerm)
     );
   }
 
@@ -712,16 +713,19 @@ export const calculateOperatingProfitLossMetrics = (
     if (Array.isArray(s.items)) {
       for (const item of s.items) {
         const qty = Number(item.quantity) || 0;
+        const hasBatchCost =
+          Array.isArray(item.batchesDepleted) &&
+          item.batchesDepleted.some((b) => Number(b.unitCost) > 0);
         const unitCost =
           typeof item.costPrice === 'number' && !isNaN(item.costPrice)
             ? item.costPrice
             : -1;
 
-        if (unitCost <= 0) {
+        if (!hasBatchCost && unitCost <= 0) {
           missingCostItemCount += qty;
           hasMissingCost = true;
         } else {
-          const lineCost = roundMoney(unitCost * qty);
+          const lineCost = resolveSaleItemCogs(item);
           saleCOGS = roundMoney(saleCOGS + lineCost);
         }
       }
@@ -2122,12 +2126,13 @@ export const calculateSupplierPayablesMetrics = (
   }
 
   if (filters.searchTerm && filters.searchTerm.trim()) {
-    const term = filters.searchTerm.trim().toLowerCase();
-    filteredItems = filteredItems.filter(
-      (i) =>
-        i.companyName.toLowerCase().includes(term) ||
-        i.contactPerson.toLowerCase().includes(term) ||
-        i.phone.toLowerCase().includes(term)
+    const term = normalizePurchaseSearchText(filters.searchTerm);
+    const compact = term.replace(/\s+/g, '');
+    filteredItems = filteredItems.filter((i) =>
+      [i.companyName, i.contactPerson, i.phone].some((val) => {
+        const norm = normalizePurchaseSearchText(val);
+        return norm.includes(term) || norm.replace(/\s+/g, '').includes(compact);
+      })
     );
   }
 

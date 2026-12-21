@@ -20,6 +20,7 @@ import type { RecordSupplierPaymentInput } from '../types/reports';
 import { logAuditEvent } from './auditService';
 import { updateInventorySummaryDeltas } from './summaryService';
 import { getBusinessTodayYMD } from '../utils/formatters';
+import { normalizePurchaseSearchText } from '../utils/purchaseFormHelpers';
 
 export interface SupplierFilters {
   status?: 'all' | 'active' | 'inactive';
@@ -111,13 +112,13 @@ export const getSuppliersPaginated = async (
     }));
 
     if (filters.searchTerm && filters.searchTerm.trim()) {
-      const term = filters.searchTerm.trim().toLowerCase();
-      suppliers = suppliers.filter(
-        (s) =>
-          s.companyName.toLowerCase().includes(term) ||
-          s.contactPerson.toLowerCase().includes(term) ||
-          s.phone.toLowerCase().includes(term) ||
-          (s.email && s.email.toLowerCase().includes(term))
+      const term = normalizePurchaseSearchText(filters.searchTerm);
+      const compactTerm = term.replace(/\s+/g, '');
+      suppliers = suppliers.filter((s) =>
+        [s.companyName, s.contactPerson, s.phone, s.email || ''].some((val) => {
+          const norm = normalizePurchaseSearchText(val);
+          return norm.includes(term) || norm.replace(/\s+/g, '').includes(compactTerm);
+        })
       );
     }
 
@@ -150,7 +151,7 @@ export const getSupplierById = async (id: string): Promise<SupplierDocument | nu
 
 export const getSupplierPurchases = async (
   supplierId: string,
-  limitCount = 20
+  limitCount = 500
 ): Promise<PurchaseDocument[]> => {
   if (!db || !supplierId) return [];
 
@@ -167,7 +168,15 @@ export const getSupplierPurchases = async (
       id: d.id,
     }));
 
-    list.sort((a, b) => new Date(b.purchaseDate).getTime() - new Date(a.purchaseDate).getTime());
+    list.sort((a, b) => {
+      const dateDiff = new Date(b.purchaseDate).getTime() - new Date(a.purchaseDate).getTime();
+      if (dateDiff !== 0) return dateDiff;
+      const createdDiff =
+        new Date(b.createdAt || b.purchaseDate).getTime() -
+        new Date(a.createdAt || a.purchaseDate).getTime();
+      if (createdDiff !== 0) return createdDiff;
+      return b.id.localeCompare(a.id);
+    });
     return list;
   } catch (err) {
     console.error('Error fetching supplier purchases:', err);

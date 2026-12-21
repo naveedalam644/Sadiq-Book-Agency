@@ -22,6 +22,11 @@ import type {
 } from '../types/database';
 import { logAuditEvent } from './auditService';
 import { getBusinessTodayYMD } from '../utils/formatters';
+import {
+  matchesPurchaseFilters,
+  filterAndSortPurchases,
+  resolvePurchasePaidAndRemaining,
+} from '../utils/purchaseFormHelpers';
 import { INVENTORY_SUMMARY_DOC_ID } from './summaryService';
 import {
   STOCK_BATCHES_COLLECTION,
@@ -47,6 +52,8 @@ const roundUnitCost = (v: number): number => {
 export interface PurchaseFilters {
   supplierId?: string | 'all';
   paymentMethod?: string | 'all';
+  startDate?: string;
+  endDate?: string;
   searchTerm?: string;
 }
 
@@ -54,9 +61,121 @@ export interface PaginatedPurchasesResult {
   purchases: PurchaseDocument[];
   lastDoc: QueryDocumentSnapshot<DocumentData> | null;
   hasMore: boolean;
+  isSearchMode?: boolean;
+  totalMatches?: number;
 }
 
 export const PURCHASE_PAGE_SIZE = 25;
+
+// Short-TTL in-memory index for instant multi-keystroke Purchase search without extra Firestore reads
+const PURCHASE_SEARCH_CACHE_TTL_MS = 5 * 60 * 1000;
+let purchaseSearchIndexCache: { data: PurchaseDocument[]; timestamp: number } | null = null;
+let inflightSearchIndexPromise: Promise<PurchaseDocument[]> | null = null;
+
+export const invalidatePurchaseCaches = async (): Promise<void> => {
+  purchaseSearchIndexCache = null;
+  try {
+    const { invalidatePublisherAnalyticsCache } = await import('./publisherAnalyticsService');
+    invalidatePublisherAnalyticsCache();
+  } catch {
+    // non-fatal
+  }
+  try {
+    const { invalidateFinancialReportsCache } = await import('./financialReportService');
+    invalidateFinancialReportsCache();
+  } catch {
+    // non-fatal
+  }
+  try {
+    const { invalidateClosingCache } = await import('./dailyCashClosingService');
+    invalidateClosingCache();
+  } catch {
+    // non-fatal
+  }
+  try {
+    const { invalidateSuppliersCache } = await import('./supplierService');
+    invalidateSuppliersCache();
+  } catch {
+    // non-fatal
+  }
+};
+
+const getCachedAllPurchasesIndex = async (): Promise<PurchaseDocument[]> => {
+  if (!db) return [];
+
+  if (
+    purchaseSearchIndexCache &&
+    Date.now() - purchaseSearchIndexCache.timestamp < PURCHASE_SEARCH_CACHE_TTL_MS
+  ) {
+    return purchaseSearchIndexCache.data;
+  }
+
+  if (inflightSearchIndexPromise) {
+    return inflightSearchIndexPromise;
+  }
+
+  inflightSearchIndexPromise = (async () => {
+    const allPurchases: PurchaseDocument[] = [];
+    const seenIds = new Set<string>();
+    const purchasesRef = collection(db!, 'purchases');
+    const BATCH_SIZE = 500;
+    let scanCursor: QueryDocumentSnapshot<DocumentData> | null = null;
+    let hasMore = true;
+
+    while (hasMore) {
+      const constraints: any[] = [];
+      if (scanCursor) {
+        constraints.push(startAfter(scanCursor));
+      }
+
+      let snap;
+      let usedUnordered = false;
+      try {
+        snap = await getDocs(
+          query(purchasesRef, ...constraints, orderBy('createdAt', 'desc'), limit(BATCH_SIZE))
+        );
+      } catch {
+        try {
+          snap = await getDocs(
+            query(purchasesRef, ...constraints, orderBy('purchaseDate', 'desc'), limit(BATCH_SIZE))
+          );
+        } catch {
+          snap = await getDocs(query(purchasesRef, limit(1000)));
+          usedUnordered = true;
+        }
+      }
+
+      if (snap.empty) break;
+
+      for (const d of snap.docs) {
+        if (!seenIds.has(d.id)) {
+          seenIds.add(d.id);
+          allPurchases.push({ ...(d.data() as PurchaseDocument), id: d.id });
+        }
+      }
+
+      if (usedUnordered || snap.docs.length < BATCH_SIZE) {
+        hasMore = false;
+      } else {
+        scanCursor = snap.docs[snap.docs.length - 1];
+      }
+    }
+
+    allPurchases.sort((a, b) => {
+      const timeA = new Date(a.createdAt || a.purchaseDate).getTime();
+      const timeB = new Date(b.createdAt || b.purchaseDate).getTime();
+      if (timeB !== timeA) return timeB - timeA;
+      return b.id.localeCompare(a.id);
+    });
+
+    purchaseSearchIndexCache = { data: allPurchases, timestamp: Date.now() };
+    return allPurchases;
+  })().finally(() => {
+    inflightSearchIndexPromise = null;
+  });
+
+  return inflightSearchIndexPromise;
+};
 
 export interface CreatePurchaseInput {
   purchaseInvoiceNo: string;
@@ -144,8 +263,11 @@ export const createPurchaseTransaction = async (
   const subtotal = roundMoney(normalizedItems.reduce((sum, it) => sum + it.totalCost, 0));
   const discountAmt = roundMoney(Number(input.discountAmount) || 0);
   const grandTotal = roundMoney(Math.max(0, subtotal - discountAmt));
-  const paidAmt = roundMoney(Number(input.paidAmount) || 0);
-  const remainingBalance = roundMoney(Math.max(0, grandTotal - paidAmt));
+  const { paidAmount: paidAmt, remainingBalance } = resolvePurchasePaidAndRemaining(
+    grandTotal,
+    Number(input.paidAmount) || 0,
+    input.paymentMethod
+  );
 
   let purchaseDoc: PurchaseDocument = {
     id: purchaseRef.id,
@@ -367,12 +489,7 @@ export const createPurchaseTransaction = async (
     userEmail
   );
 
-  try {
-    const { invalidatePublisherAnalyticsCache } = await import('./publisherAnalyticsService');
-    invalidatePublisherAnalyticsCache();
-  } catch {
-    // non-fatal cache clear
-  }
+  await invalidatePurchaseCaches();
 
   return purchaseDoc;
 };
@@ -522,12 +639,7 @@ export const deletePurchaseTransaction = async (
     userEmail
   );
 
-  try {
-    const { invalidatePublisherAnalyticsCache } = await import('./publisherAnalyticsService');
-    invalidatePublisherAnalyticsCache();
-  } catch {
-    // non-fatal cache clear
-  }
+  await invalidatePurchaseCaches();
 
   return { success: true, deletedInvoiceNo };
 };
@@ -575,10 +687,14 @@ export const updatePurchaseTransaction = async (
   const editSubtotal = roundMoney(normalizedEditItems.reduce((sum, it) => sum + it.totalCost, 0));
   const editDiscountAmt = roundMoney(Number(input.discountAmount) || 0);
   const editGrandTotal = roundMoney(Math.max(0, editSubtotal - editDiscountAmt));
-  const editPaidAmt = roundMoney(Number(input.paidAmount) || 0);
+  const { paidAmount: editPaidAmt, remainingBalance: newRemainingBalance } =
+    resolvePurchasePaidAndRemaining(
+      editGrandTotal,
+      Number(input.paidAmount) || 0,
+      input.paymentMethod
+    );
   const purchaseRef = doc(db, 'purchases', purchaseId);
   const now = new Date().toISOString();
-  const newRemainingBalance = roundMoney(Math.max(0, editGrandTotal - editPaidAmt));
 
   let finalPurchaseDoc: PurchaseDocument | null = null;
 
@@ -846,12 +962,7 @@ export const updatePurchaseTransaction = async (
     userEmail
   );
 
-  try {
-    const { invalidatePublisherAnalyticsCache } = await import('./publisherAnalyticsService');
-    invalidatePublisherAnalyticsCache();
-  } catch {
-    // non-fatal cache clear
-  }
+  await invalidatePurchaseCaches();
 
   return finalPurchaseDoc!;
 };
@@ -862,80 +973,158 @@ export const getPurchasesPaginated = async (
   pageSize = PURCHASE_PAGE_SIZE
 ): Promise<PaginatedPurchasesResult> => {
   if (!db) {
-    return { purchases: [], lastDoc: null, hasMore: false };
+    return { purchases: [], lastDoc: null, hasMore: false, isSearchMode: false };
   }
 
   try {
     const purchasesRef = collection(db, 'purchases');
-    let qConstraints: any[] = [];
+    const hasSearchTerm = Boolean(filters.searchTerm && filters.searchTerm.trim());
+    const hasSupplierFilter = Boolean(filters.supplierId && filters.supplierId !== 'all');
+    const hasActiveFilters = Boolean(
+      hasSearchTerm ||
+        hasSupplierFilter ||
+        (filters.paymentMethod && filters.paymentMethod !== 'all') ||
+        (filters.startDate && filters.startDate.trim()) ||
+        (filters.endDate && filters.endDate.trim())
+    );
 
-    if (filters.supplierId && filters.supplierId !== 'all') {
-      qConstraints.push(where('supplierId', '==', filters.supplierId));
+    // Search / Filter Mode: return ALL matching bills together in one view (no Page 2 hiding)
+    if (hasActiveFilters) {
+      let candidatePurchases: PurchaseDocument[];
+
+      // Optimization: when filtering by a single supplier without cached global index,
+      // query only that supplier's bills directly instead of scanning other suppliers.
+      if (hasSupplierFilter && !hasSearchTerm && !purchaseSearchIndexCache) {
+        const supSnap = await getDocs(
+          query(
+            purchasesRef,
+            where('supplierId', '==', filters.supplierId),
+            limit(500)
+          )
+        );
+        candidatePurchases = supSnap.docs.map((d) => ({
+          ...(d.data() as PurchaseDocument),
+          id: d.id,
+        }));
+      } else {
+        candidatePurchases = await getCachedAllPurchasesIndex();
+      }
+
+      const allMatched = filterAndSortPurchases(candidatePurchases, filters);
+
+      return {
+        purchases: allMatched,
+        lastDoc: null,
+        hasMore: false,
+        isSearchMode: true,
+        totalMatches: allMatched.length,
+      };
     }
 
-    if (filters.paymentMethod && filters.paymentMethod !== 'all') {
-      qConstraints.push(where('paymentMethod', '==', filters.paymentMethod));
-    }
+    // Default Paginated Mode (no active search or filters)
+    const matched: Array<{ docSnap: QueryDocumentSnapshot<DocumentData>; purchase: PurchaseDocument }> = [];
+    let scanCursor: QueryDocumentSnapshot<DocumentData> | null = cursorDoc;
+    let exhausted = false;
+    let batchCount = 0;
+    const maxBatches = 1;
+    const batchSize = pageSize + 1;
 
-    if (cursorDoc) {
-      qConstraints.push(startAfter(cursorDoc));
-    }
+    while (matched.length <= pageSize && !exhausted && batchCount < maxBatches) {
+      batchCount += 1;
+      const baseConstraints: any[] = [];
+      if (scanCursor) {
+        baseConstraints.push(startAfter(scanCursor));
+      }
 
-    let snap;
-    try {
-      // Primary: Order by creation timestamp descending (latest recorded purchases strictly on top)
-      const q = query(purchasesRef, ...qConstraints, orderBy('createdAt', 'desc'), limit(pageSize + 1));
-      snap = await getDocs(q);
-    } catch {
+      let snap;
+      let usedUnorderedFallback = false;
       try {
-        // Fallback 1: Order by purchaseDate descending
-        const q = query(purchasesRef, ...qConstraints, orderBy('purchaseDate', 'desc'), limit(pageSize + 1));
+        const q = query(
+          purchasesRef,
+          ...baseConstraints,
+          orderBy('createdAt', 'desc'),
+          limit(batchSize)
+        );
         snap = await getDocs(q);
       } catch {
-        // Fallback 2: Broader limit without orderBy if composite indexes are absent, so recent docs aren't dropped
-        const q = query(purchasesRef, ...qConstraints, limit(150));
-        snap = await getDocs(q);
+        try {
+          const q = query(
+            purchasesRef,
+            ...baseConstraints,
+            orderBy('purchaseDate', 'desc'),
+            limit(batchSize)
+          );
+          snap = await getDocs(q);
+        } catch {
+          const q = query(purchasesRef, limit(500));
+          snap = await getDocs(q);
+          usedUnorderedFallback = true;
+        }
+      }
+
+      if (snap.empty) {
+        exhausted = true;
+        break;
+      }
+
+      if (usedUnorderedFallback) {
+        const sortedAll = snap.docs
+          .map((d) => ({
+            docSnap: d,
+            purchase: { ...(d.data() as PurchaseDocument), id: d.id },
+          }))
+          .sort((a, b) => {
+            const timeA = new Date(a.purchase.createdAt || a.purchase.purchaseDate).getTime();
+            const timeB = new Date(b.purchase.createdAt || b.purchase.purchaseDate).getTime();
+            return timeB - timeA;
+          });
+        matched.push(...sortedAll);
+        exhausted = true;
+        break;
+      }
+
+      for (const d of snap.docs) {
+        const purchase: PurchaseDocument = {
+          ...(d.data() as PurchaseDocument),
+          id: d.id,
+        };
+        if (matchesPurchaseFilters(purchase, filters)) {
+          matched.push({ docSnap: d, purchase });
+          if (matched.length > pageSize) {
+            break;
+          }
+        }
+      }
+
+      if (snap.docs.length < batchSize) {
+        exhausted = true;
+      } else {
+        scanCursor = snap.docs[snap.docs.length - 1];
       }
     }
 
-    let docs = snap.docs;
-    const hasMore = docs.length > pageSize;
-    if (hasMore) {
-      docs = docs.slice(0, pageSize);
-    }
+    const hasMore = matched.length > pageSize;
+    const pageEntries = matched.slice(0, pageSize);
+    const purchases = pageEntries.map((e) => e.purchase);
 
-    let purchases: PurchaseDocument[] = docs.map((d) => ({
-      ...(d.data() as PurchaseDocument),
-      id: d.id,
-    }));
-
-    // In-memory sort: prefer createdAt descending (newest entries first), fallback to purchaseDate
     purchases.sort((a, b) => {
       const timeA = new Date(a.createdAt || a.purchaseDate).getTime();
       const timeB = new Date(b.createdAt || b.purchaseDate).getTime();
-      return timeB - timeA;
+      if (timeB !== timeA) return timeB - timeA;
+      return b.id.localeCompare(a.id);
     });
 
-    if (filters.searchTerm && filters.searchTerm.trim()) {
-      const term = filters.searchTerm.trim().toLowerCase();
-      purchases = purchases.filter(
-        (p) =>
-          p.purchaseInvoiceNo.toLowerCase().includes(term) ||
-          p.supplierName.toLowerCase().includes(term) ||
-          p.items.some((i) => i.productName.toLowerCase().includes(term))
-      );
-    }
-
-    const lastDoc = docs.length > 0 ? docs[docs.length - 1] : null;
+    const lastDoc = pageEntries.length > 0 ? pageEntries[pageEntries.length - 1].docSnap : null;
 
     return {
       purchases,
       lastDoc,
       hasMore,
+      isSearchMode: false,
     };
   } catch (err) {
     console.error('Error fetching purchases:', err);
-    return { purchases: [], lastDoc: null, hasMore: false };
+    return { purchases: [], lastDoc: null, hasMore: false, isSearchMode: false };
   }
 };
 
