@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback, useRef } from 'react';
+import React, { useState, useEffect, useCallback, useRef, useMemo } from 'react';
 import {
   BookOpen,
   Plus,
@@ -50,7 +50,11 @@ import {
 } from '../services/stockService';
 import { getInventorySummary } from '../services/summaryService';
 import { formatCurrency, formatNumber, formatDateTime12 } from '../utils/formatters';
-import { sortProductsByClassSequence } from '../utils/purchaseFormHelpers';
+import {
+  sortProductsByClassSequence,
+  shouldDisplayInventoryProducts,
+  getRelevantClassesForInventoryScope,
+} from '../utils/purchaseFormHelpers';
 
 export const Inventory: React.FC = () => {
   const { currentUser } = useAuth();
@@ -102,6 +106,7 @@ export const Inventory: React.FC = () => {
   const [isPublisherModalOpen, setIsPublisherModalOpen] = useState(false);
   const [publishersList, setPublishersList] = useState<PublisherDocument[]>([]);
   const [seriesList, setSeriesList] = useState<SeriesDocument[]>([]);
+  const [publisherCatalogProducts, setPublisherCatalogProducts] = useState<ProductDocument[]>([]);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [scannedBarcodeForAdd, setScannedBarcodeForAdd] = useState<string>('');
 
@@ -158,16 +163,31 @@ export const Inventory: React.FC = () => {
     loadSummary();
   }, [loadSummary]);
 
-  // Cascading series loader for inventory filter
+  // Cascading series & scoped product loader for relevant Series -> Class options
+  const loadPublisherScopeProducts = useCallback(async (publisherId?: string) => {
+    if (publisherId && publisherId !== 'all') {
+      try {
+        const res = await getProductsPaginated({ publisherId, status: 'all' }, null);
+        setPublisherCatalogProducts(res.products);
+      } catch {
+        setPublisherCatalogProducts([]);
+      }
+    } else {
+      setPublisherCatalogProducts([]);
+    }
+  }, []);
+
   useEffect(() => {
     if (productFilters.publisherId && productFilters.publisherId !== 'all') {
       getActiveSeriesByPublisher(productFilters.publisherId)
         .then(setSeriesList)
         .catch(() => setSeriesList([]));
+      loadPublisherScopeProducts(productFilters.publisherId);
     } else {
       setSeriesList([]);
+      setPublisherCatalogProducts([]);
     }
-  }, [productFilters.publisherId]);
+  }, [productFilters.publisherId, loadPublisherScopeProducts]);
 
   // Keep filter refs for stable callback access
   const productFiltersRef = useRef(productFilters);
@@ -219,17 +239,30 @@ export const Inventory: React.FC = () => {
   const isHierarchyComplete = (hasPublisher && hasSeries && hasClass) || (publisherHasNoSeries && hasClass);
 
   const isSearching = Boolean(productFilters.searchTerm && productFilters.searchTerm.trim().length > 0);
+  const shouldShowProducts = shouldDisplayInventoryProducts(productFilters);
 
   const selectedPublisherName =
     publishersList.find((p) => p.id === productFilters.publisherId)?.name || 'Publisher';
   const selectedSeriesName =
     seriesList.find((s) => s.id === productFilters.seriesId)?.name || 'Series';
 
+  const availableClassesForSelection = useMemo(
+    () =>
+      getRelevantClassesForInventoryScope({
+        publisherProducts: publisherCatalogProducts,
+        seriesId: productFilters.seriesId,
+        seriesName: productFilters.seriesId && productFilters.seriesId !== 'all' ? selectedSeriesName : undefined,
+        standardClasses: STANDARD_CLASSES,
+      }),
+    [publisherCatalogProducts, productFilters.seriesId, selectedSeriesName]
+  );
+
   const handleResetHierarchy = () => {
     setProductFilters((prev) => ({
       ...prev,
       publisherId: 'all',
       seriesId: 'all',
+      seriesName: undefined,
       targetClass: 'all',
       classification: 'all',
       stockStatus: 'all',
@@ -239,7 +272,7 @@ export const Inventory: React.FC = () => {
 
   useEffect(() => {
     if (activeTab === 'products') {
-      if (isSearching) {
+      if (shouldShowProducts) {
         setCursorHistory([]);
         loadProducts(null, false, productFilters);
       } else {
@@ -249,7 +282,7 @@ export const Inventory: React.FC = () => {
         setProductsLoading(false);
       }
     }
-  }, [activeTab, isSearching, productFilters, loadProducts]);
+  }, [activeTab, shouldShowProducts, productFilters, loadProducts]);
 
   // Fetch Stock Movements
   const loadMovements = useCallback(
@@ -302,7 +335,10 @@ export const Inventory: React.FC = () => {
       }
       setIsAddProductModalOpen(false);
       setEditingProduct(null);
-      loadProducts(null);
+      if (shouldShowProducts) {
+        loadProducts(null);
+      }
+      loadPublisherScopeProducts(productFilters.publisherId);
       loadSummary();
     } catch (err: any) {
       toastError(err?.message || 'Failed to save product');
@@ -328,7 +364,10 @@ export const Inventory: React.FC = () => {
         currentUser?.email || 'admin@sadiqbookagency.com'
       );
       success(`Product "${product.title}" removed from catalog.`);
-      loadProducts(null);
+      if (shouldShowProducts) {
+        loadProducts(null);
+      }
+      loadPublisherScopeProducts(productFilters.publisherId);
       loadSummary();
     } catch (err: any) {
       toastError(err?.message || 'Failed to delete product');
@@ -696,6 +735,7 @@ export const Inventory: React.FC = () => {
                       ...prev,
                       publisherId: val,
                       seriesId: 'all',
+                      seriesName: undefined,
                       targetClass: 'all',
                     }));
                   }}
@@ -732,9 +772,11 @@ export const Inventory: React.FC = () => {
                   disabled={!hasPublisher}
                   onChange={(e) => {
                     const val = e.target.value;
+                    const serObj = seriesList.find((s) => s.id === val);
                     setProductFilters((prev) => ({
                       ...prev,
                       seriesId: val,
+                      seriesName: serObj?.name,
                       targetClass: 'all',
                     }));
                   }}
@@ -784,7 +826,7 @@ export const Inventory: React.FC = () => {
                   }}
                 >
                   <option value="all">Select Class...</option>
-                  {STANDARD_CLASSES.map((cls) => (
+                  {availableClassesForSelection.map((cls) => (
                     <option key={cls} value={cls}>
                       {cls}
                     </option>
@@ -854,7 +896,7 @@ export const Inventory: React.FC = () => {
           {/* Product Listing & Search Results Area */}
           <>
             {/* Active Filter Indicators */}
-            {isHierarchyComplete && (
+            {(isHierarchyComplete || (hasPublisher && hasClass)) && (
               <div className="p-3 bg-blue-50 border border-blue-200 rounded-xl flex items-center justify-between flex-wrap gap-2 text-xs">
                 <div className="flex items-center gap-2 text-[#071F49] font-medium flex-wrap">
                   <span className="font-bold">Active Hierarchy Filter:</span>
@@ -863,7 +905,7 @@ export const Inventory: React.FC = () => {
                   </span>
                   <span>&rarr;</span>
                   <span className="bg-white px-2 py-0.5 rounded border border-blue-300 font-bold">
-                    {selectedSeriesName}
+                    {hasSeries ? selectedSeriesName : 'All Series'}
                   </span>
                   <span>&rarr;</span>
                   <span className="bg-[#071F49] text-[#F5B51B] px-2 py-0.5 rounded font-black">
@@ -892,9 +934,9 @@ export const Inventory: React.FC = () => {
               keyExtractor={(item) => item.id}
               isLoading={productsLoading}
               emptyMessage={
-                isSearching
-                  ? "No products match your search. Click 'Add New Product' to register inventory."
-                  : 'Enter a product name, SKU, or barcode in the search box above to view products.'
+                shouldShowProducts
+                  ? "No products match your selected filters or search. Click 'Add New Product' to register inventory."
+                  : 'Select Publisher → Series → Class or enter a product name, SKU, or barcode in the search box above to view products.'
               }
             />
 

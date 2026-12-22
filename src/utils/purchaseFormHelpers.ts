@@ -1154,3 +1154,63 @@ export const reconcileSupplierAccountTotals = (
     anomalousCashBills,
   };
 };
+
+/**
+ * Determines whether Inventory should fetch & display products automatically:
+ * - True whenever Search has a term, OR whenever the user selects a Class under a Publisher
+ *   (Publisher -> Series -> Class, or Publisher [no series / any series] -> Class).
+ * - False on initial load before search or Class selection.
+ */
+export const shouldDisplayInventoryProducts = (
+  filters: Pick<ProductFilterCriteria, 'publisherId' | 'seriesId' | 'targetClass' | 'searchTerm'>
+): boolean => {
+  const isSearching = Boolean(filters.searchTerm && filters.searchTerm.trim().length > 0);
+  if (isSearching) return true;
+
+  const hasPublisher = Boolean(filters.publisherId && filters.publisherId !== 'all');
+  const hasClass = Boolean(filters.targetClass && filters.targetClass !== 'all');
+  return hasPublisher && hasClass;
+};
+
+/**
+ * Computes ordered relevant Class dropdown options for the selected Publisher / Series scope.
+ * Falls back to `standardClasses` until products load or if none define explicit classes.
+ */
+export const getRelevantClassesForInventoryScope = (params: {
+  publisherProducts: readonly ProductDocument[];
+  seriesId?: string;
+  seriesName?: string;
+  standardClasses: readonly string[];
+}): string[] => {
+  const { publisherProducts, seriesId, seriesName, standardClasses } = params;
+  if (!publisherProducts || publisherProducts.length === 0) {
+    return [...standardClasses];
+  }
+
+  const scoped =
+    seriesId && seriesId !== 'all'
+      ? publisherProducts.filter((p) => matchesSeriesHierarchy(p, seriesId, seriesName))
+      : publisherProducts;
+
+  const classByRank = new Map<string, { label: string; rank: number }>();
+  for (const prod of scoped) {
+    const raw = (prod.targetClass || prod.className || '').trim();
+    if (!raw) continue;
+    const rank = getClassSortRank(raw);
+    const key = rank !== 999 ? `rank_${rank}` : `raw_${raw.toLowerCase()}`;
+    if (!classByRank.has(key)) {
+      classByRank.set(key, { label: raw, rank });
+    }
+  }
+
+  if (classByRank.size === 0) {
+    return [...standardClasses];
+  }
+
+  return Array.from(classByRank.values())
+    .sort((a, b) => {
+      if (a.rank !== b.rank) return a.rank - b.rank;
+      return a.label.localeCompare(b.label, undefined, { sensitivity: 'base' });
+    })
+    .map((entry) => entry.label);
+};
