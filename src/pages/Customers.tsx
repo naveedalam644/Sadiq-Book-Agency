@@ -16,7 +16,6 @@ import {
 import { useAuth } from '../hooks/useAuth';
 import { useToast } from '../hooks/useToast';
 import { Button } from '../components/common/Button';
-import { Badge } from '../components/common/Badge';
 import { Table, type Column } from '../components/common/Table';
 import { SearchInput } from '../components/common/SearchInput';
 import { CustomerFormModal } from '../components/customers/CustomerFormModal';
@@ -51,6 +50,7 @@ export const Customers: React.FC = () => {
   const [cursor, setCursor] = useState<any>(null);
   const [cursorHistory, setCursorHistory] = useState<any[]>([]);
   const [hasMore, setHasMore] = useState(false);
+  const [isSearchMode, setIsSearchMode] = useState(false);
 
   // Modals state
   const [isFormModalOpen, setIsFormModalOpen] = useState(false);
@@ -83,6 +83,7 @@ export const Customers: React.FC = () => {
         const res = await getCustomersPaginated(filtersToUse, cur);
         setCustomers(res.customers);
         setHasMore(res.hasMore);
+        setIsSearchMode(Boolean(res.isSearchMode));
         setCursor(res.lastDoc);
 
         if (isNext && cur) {
@@ -179,29 +180,6 @@ export const Customers: React.FC = () => {
       ),
     },
     {
-      key: 'type',
-      header: 'Type',
-      align: 'center',
-      render: (row) => (
-        <Badge
-          variant={
-            row.type === 'wholesaler'
-              ? 'info'
-              : row.type === 'marketshop'
-              ? 'gold'
-              : 'neutral'
-          }
-          size="sm"
-        >
-          {row.type === 'wholesaler'
-            ? 'WHOLESALER'
-            : row.type === 'marketshop'
-            ? 'MARKETSHOP'
-            : 'PARCHON'}
-        </Badge>
-      ),
-    },
-    {
       key: 'phone',
       header: 'Phone & City',
       render: (row) => (
@@ -209,16 +187,6 @@ export const Customers: React.FC = () => {
           <span className="font-mono text-xs text-slate-800 block">{row.phone || '—'}</span>
           <span className="text-[11px] text-slate-400 block">{row.city || 'Sukkur'}</span>
         </div>
-      ),
-    },
-    {
-      key: 'discountPercentage',
-      header: 'Base Disc %',
-      align: 'center',
-      render: (row) => (
-        <span className="font-mono text-xs font-bold text-slate-700">
-          {row.discountPercentage ? `${row.discountPercentage}%` : '0%'}
-        </span>
       ),
     },
     {
@@ -484,31 +452,37 @@ export const Customers: React.FC = () => {
 
       {/* Pagination */}
       <div className="flex items-center justify-between px-2 text-xs text-slate-500">
-        <span>Showing {customers.length} customer accounts (Page size: 25)</span>
-        <div className="flex items-center gap-2">
-          <Button
-            variant="outline"
-            size="sm"
-            disabled={cursorHistory.length === 0 || loading}
-            onClick={() => {
-              const newHist = [...cursorHistory];
-              newHist.pop();
-              const prevCur = newHist[newHist.length - 1] || null;
-              setCursorHistory(newHist);
-              loadCustomers(prevCur, false);
-            }}
-          >
-            Previous
-          </Button>
-          <Button
-            variant="outline"
-            size="sm"
-            disabled={!hasMore || loading}
-            onClick={() => loadCustomers(cursor, true)}
-          >
-            Next Page
-          </Button>
-        </div>
+        <span>
+          {isSearchMode
+            ? `Showing all ${customers.length} matching customer accounts`
+            : `Showing ${customers.length} customer accounts (Page size: 25)`}
+        </span>
+        {!isSearchMode && (
+          <div className="flex items-center gap-2">
+            <Button
+              variant="outline"
+              size="sm"
+              disabled={cursorHistory.length === 0 || loading}
+              onClick={() => {
+                const newHist = [...cursorHistory];
+                newHist.pop();
+                const prevCur = newHist[newHist.length - 1] || null;
+                setCursorHistory(newHist);
+                loadCustomers(prevCur, false);
+              }}
+            >
+              Previous
+            </Button>
+            <Button
+              variant="outline"
+              size="sm"
+              disabled={!hasMore || loading}
+              onClick={() => loadCustomers(cursor, true)}
+            >
+              Next Page
+            </Button>
+          </div>
+        )}
       </div>
 
       {/* Add / Edit Form Modal */}

@@ -9,6 +9,11 @@ import {
   generatePortalCode,
   generateDefaultPortalPin,
 } from '../../services/customerPortalService';
+import {
+  getCustomerOpeningBalanceInfo,
+  computeCustomerOpeningBalanceDelta,
+} from '../../services/ledgerService';
+import { formatCurrency } from '../../utils/formatters';
 
 export interface CustomerFormModalProps {
   isOpen: boolean;
@@ -38,6 +43,9 @@ export const CustomerFormModal: React.FC<CustomerFormModalProps> = ({
   const [creditLimit, setCreditLimit] = useState<number | ''>(50000);
   const [creditDays, setCreditDays] = useState<number | ''>(30);
   const [initialBalance, setInitialBalance] = useState<number | ''>(0);
+  const [originalOpeningBalance, setOriginalOpeningBalance] = useState<number>(0);
+  const [loadingOpeningBalance, setLoadingOpeningBalance] = useState<boolean>(false);
+  const [openingBalanceLoaded, setOpeningBalanceLoaded] = useState<boolean>(false);
   const [notes, setNotes] = useState('');
   const [portalCode, setPortalCode] = useState('');
   const [portalPassword, setPortalPassword] = useState('');
@@ -57,11 +65,35 @@ export const CustomerFormModal: React.FC<CustomerFormModalProps> = ({
       setDiscountPercentage(initialData.discountPercentage ?? 0);
       setCreditLimit(initialData.creditLimit ?? 0);
       setCreditDays(initialData.creditDays ?? 30);
-      setInitialBalance(0); // Cannot change opening balance directly via edit
+      setInitialBalance(0);
+      setOriginalOpeningBalance(0);
+      setOpeningBalanceLoaded(false);
+      setLoadingOpeningBalance(true);
+      let cancelled = false;
+      getCustomerOpeningBalanceInfo(initialData.id)
+        .then((info) => {
+          if (cancelled) return;
+          setOriginalOpeningBalance(info.openingBalance);
+          setInitialBalance(info.openingBalance);
+          setOpeningBalanceLoaded(true);
+        })
+        .catch(() => {
+          if (!cancelled) {
+            setOriginalOpeningBalance(0);
+            setOpeningBalanceLoaded(true);
+          }
+        })
+        .finally(() => {
+          if (!cancelled) setLoadingOpeningBalance(false);
+        });
       setNotes(initialData.notes || '');
       setPortalCode(initialData.portalCode || generatePortalCode());
       setPortalPassword(initialData.portalPassword || generateDefaultPortalPin());
       setPortalEnabled(initialData.portalEnabled !== false);
+      setFormError(null);
+      return () => {
+        cancelled = true;
+      };
     } else {
       setType('wholesaler');
       setName('');
@@ -74,6 +106,9 @@ export const CustomerFormModal: React.FC<CustomerFormModalProps> = ({
       setCreditLimit(50000);
       setCreditDays(30);
       setInitialBalance(0);
+      setOriginalOpeningBalance(0);
+      setOpeningBalanceLoaded(true);
+      setLoadingOpeningBalance(false);
       setNotes('');
       setPortalCode(generatePortalCode());
       setPortalPassword(generateDefaultPortalPin());
@@ -124,6 +159,12 @@ export const CustomerFormModal: React.FC<CustomerFormModalProps> = ({
       return;
     }
 
+    const parsedOpening = initialBalance === '' ? 0 : Number(initialBalance) || 0;
+    const shouldUpdateOpeningOnEdit =
+      Boolean(initialData) &&
+      openingBalanceLoaded &&
+      Math.round(parsedOpening * 100) / 100 !== Math.round(originalOpeningBalance * 100) / 100;
+
     const payload: CreateCustomerInput = {
       type,
       name: name.trim() || (type === 'parchon' ? 'Walk-in Retail Customer' : 'Customer'),
@@ -135,7 +176,13 @@ export const CustomerFormModal: React.FC<CustomerFormModalProps> = ({
       discountPercentage: type === 'marketshop' ? Number(discountPercentage) || 0 : 0,
       creditLimit: type === 'parchon' ? 0 : Number(creditLimit) || 0,
       creditDays: type !== 'parchon' && creditDays !== '' ? Number(creditDays) : undefined,
-      initialBalance: !initialData && initialBalance !== '' ? Number(initialBalance) : undefined,
+      initialBalance: !initialData
+        ? initialBalance !== ''
+          ? parsedOpening
+          : undefined
+        : shouldUpdateOpeningOnEdit
+        ? parsedOpening
+        : undefined,
       notes: notes.trim() || undefined,
       portalCode: portalCode.trim().toLowerCase() || undefined,
       portalPassword: portalPassword.trim() || undefined,
@@ -481,12 +528,12 @@ export const CustomerFormModal: React.FC<CustomerFormModalProps> = ({
           </div>
         )}
 
-        {/* Initial Opening Balance from Paper Registers (New Customers Only) */}
-        {!initialData && type !== 'parchon' && (
+        {/* Previous Paper Khata / Opening Balance (Create & Edit) */}
+        {(type !== 'parchon' || originalOpeningBalance !== 0) && (
           <div className="p-3 bg-amber-50/70 border border-amber-200 rounded-xl">
-            <div className="flex items-center justify-between mb-1.5">
+            <div className="flex items-center justify-between mb-1.5 flex-wrap gap-1">
               <label className="text-xs font-bold text-amber-900">
-                Opening Balance from Paper Khata (Optional)
+                Previous Paper Khata / Opening Balance {initialData ? '' : '(Optional)'}
               </label>
               <span className="text-[10px] text-amber-700 font-medium">
                 Positive = Udhaar debt; Negative = Advance
@@ -496,14 +543,55 @@ export const CustomerFormModal: React.FC<CustomerFormModalProps> = ({
               type="number"
               step="any"
               placeholder="0.00"
+              disabled={Boolean(initialData) && loadingOpeningBalance}
               value={initialBalance}
               onChange={(e) =>
                 setInitialBalance(e.target.value === '' ? '' : parseFloat(e.target.value))
               }
             />
-            <p className="text-[10px] text-amber-800/80 mt-1 italic">
-              * If entered, an initial ledger entry will automatically be logged and the customer balance set via double-entry transaction.
-            </p>
+            {initialData ? (
+              <div className="mt-1.5 space-y-0.5 text-[11px] text-amber-900">
+                {loadingOpeningBalance ? (
+                  <span>Loading recorded Paper Khata entry...</span>
+                ) : (
+                  <>
+                    <div>
+                      Current Total Khata Balance:{' '}
+                      <strong className="font-mono">
+                        {formatCurrency(initialData.currentBalance || 0)}
+                      </strong>{' '}
+                      • Recorded Paper Khata:{' '}
+                      <strong className="font-mono">
+                        {formatCurrency(originalOpeningBalance)}
+                      </strong>
+                    </div>
+                    {openingBalanceLoaded &&
+                      initialBalance !== '' &&
+                      Math.round((Number(initialBalance) || 0) * 100) !==
+                        Math.round(originalOpeningBalance * 100) && (() => {
+                          const preview = computeCustomerOpeningBalanceDelta({
+                            currentBalance: Number(initialData.currentBalance) || 0,
+                            previousOpeningBalance: originalOpeningBalance,
+                            nextOpeningBalance: Number(initialBalance) || 0,
+                          });
+                          return (
+                            <div className="text-emerald-800 font-semibold">
+                              Adjustment: {preview.delta >= 0 ? '+' : ''}
+                              {formatCurrency(preview.delta)} → New Khata Balance:{' '}
+                              <span className="font-mono">
+                                {formatCurrency(preview.nextCurrentBalance)}
+                              </span>
+                            </div>
+                          );
+                        })()}
+                  </>
+                )}
+              </div>
+            ) : (
+              <p className="text-[10px] text-amber-800/80 mt-1 italic">
+                * If entered, an initial ledger entry will automatically be logged and the customer balance set via double-entry transaction.
+              </p>
+            )}
           </div>
         )}
 

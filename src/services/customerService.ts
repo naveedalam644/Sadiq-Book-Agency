@@ -22,7 +22,10 @@ import type {
   CustomerLedgerDocument,
 } from '../types/database';
 import { logAuditEvent } from './auditService';
-import { setCustomerOpeningBalanceTransaction } from './ledgerService';
+import {
+  setCustomerOpeningBalanceTransaction,
+  upsertCustomerOpeningBalanceTransaction,
+} from './ledgerService';
 import { getBusinessTodayYMD } from '../utils/formatters';
 import {
   generatePortalCode,
@@ -41,18 +44,171 @@ export interface PaginatedCustomersResult {
   customers: CustomerDocument[];
   lastDoc: QueryDocumentSnapshot<DocumentData> | null;
   hasMore: boolean;
+  isSearchMode?: boolean;
+  totalMatches?: number;
 }
 
 export const CUSTOMER_PAGE_SIZE = 25;
 
-// In-memory cache for POS customer selection dropdowns
+// In-memory cache for POS customer selection dropdowns and unified customer search index
 let cachedActiveCustomers: CustomerDocument[] | null = null;
 let lastCustomerCacheTime = 0;
+let customerSearchIndexCache: { data: CustomerDocument[]; timestamp: number } | null = null;
+let inflightCustomerIndexPromise: Promise<CustomerDocument[]> | null = null;
 const CUSTOMER_CACHE_TTL = 3 * 60 * 1000; // 3 minutes TTL
 
 export const invalidateCustomerCache = () => {
   cachedActiveCustomers = null;
   lastCustomerCacheTime = 0;
+  customerSearchIndexCache = null;
+};
+
+/**
+ * Normalizes customer search tokens so spaces/hyphens/case variations match cleanly.
+ */
+export const normalizeCustomerSearchText = (value?: string): string => {
+  if (!value) return '';
+  return String(value)
+    .toLowerCase()
+    .replace(/[-_\s]+/g, ' ')
+    .trim();
+};
+
+/**
+ * Evaluates whether a Customer matches all active search and filter criteria.
+ */
+export const matchesCustomerFilters = (
+  c: CustomerDocument,
+  filters: CustomerFilters = {}
+): boolean => {
+  if (filters.status === 'active' && !c.isActive) return false;
+  if (filters.status === 'inactive' && c.isActive) return false;
+
+  if (filters.type && filters.type !== 'all' && c.type !== filters.type) {
+    return false;
+  }
+
+  if (filters.balanceStatus && filters.balanceStatus !== 'all') {
+    const bal = c.currentBalance || 0;
+    if (filters.balanceStatus === 'has_balance' && !(bal > 0)) return false;
+    if (filters.balanceStatus === 'zero_balance' && bal !== 0) return false;
+    if (filters.balanceStatus === 'advance' && !(bal < 0)) return false;
+  }
+
+  if (filters.searchTerm && filters.searchTerm.trim()) {
+    const term = normalizeCustomerSearchText(filters.searchTerm);
+    const compactTerm = term.replace(/\s+/g, '');
+
+    const fields: Array<string | undefined> = [
+      c.name,
+      c.shopName,
+      c.phone,
+      c.secondaryPhone,
+      c.city,
+      c.address,
+      c.id,
+      c.portalCode,
+    ];
+
+    if (Array.isArray(c.subAccounts)) {
+      for (const sub of c.subAccounts) {
+        fields.push(sub.name, sub.contactPerson, sub.phone, sub.city, sub.address);
+      }
+    }
+
+    const matched = fields.some((raw) => {
+      if (!raw) return false;
+      const norm = normalizeCustomerSearchText(raw);
+      if (!norm) return false;
+      return norm.includes(term) || norm.replace(/\s+/g, '').includes(compactTerm);
+    });
+    if (!matched) return false;
+  }
+
+  return true;
+};
+
+/**
+ * Deduplicates customer records by ID, filters across all matching criteria,
+ * and sorts deterministically without creating duplicates.
+ */
+export const filterAndSortCustomers = (
+  customers: CustomerDocument[],
+  filters: CustomerFilters = {}
+): CustomerDocument[] => {
+  const uniqueById = new Map<string, CustomerDocument>();
+  for (const c of customers) {
+    if (c && c.id && !uniqueById.has(c.id)) {
+      uniqueById.set(c.id, c);
+    }
+  }
+
+  const matched = Array.from(uniqueById.values()).filter((c) =>
+    matchesCustomerFilters(c, filters)
+  );
+
+  matched.sort((a, b) => {
+    const nameA = (a.shopName || a.name || '').toLowerCase();
+    const nameB = (b.shopName || b.name || '').toLowerCase();
+    const nameCmp = nameA.localeCompare(nameB);
+    if (nameCmp !== 0) return nameCmp;
+    return (b.createdAt || '').localeCompare(a.createdAt || '');
+  });
+
+  return matched;
+};
+
+const getCachedAllCustomersIndex = async (): Promise<CustomerDocument[]> => {
+  if (!db) return [];
+
+  if (
+    customerSearchIndexCache &&
+    Date.now() - customerSearchIndexCache.timestamp < CUSTOMER_CACHE_TTL
+  ) {
+    return customerSearchIndexCache.data;
+  }
+
+  if (inflightCustomerIndexPromise) {
+    return inflightCustomerIndexPromise;
+  }
+
+  inflightCustomerIndexPromise = (async () => {
+    const allCustomers: CustomerDocument[] = [];
+    const seenIds = new Set<string>();
+    const customersRef = collection(db!, 'customers');
+    const BATCH_SIZE = 500;
+    let scanCursor: QueryDocumentSnapshot<DocumentData> | null = null;
+    let hasMore = true;
+
+    while (hasMore) {
+      const constraints: any[] = [];
+      if (scanCursor) constraints.push(startAfter(scanCursor));
+      constraints.push(limit(BATCH_SIZE));
+
+      const snap = await getDocs(query(customersRef, ...constraints));
+      if (snap.empty) break;
+
+      for (const d of snap.docs) {
+        if (!seenIds.has(d.id)) {
+          seenIds.add(d.id);
+          allCustomers.push({ ...(d.data() as CustomerDocument), id: d.id });
+        }
+      }
+
+      if (snap.docs.length < BATCH_SIZE) {
+        hasMore = false;
+      } else {
+        scanCursor = snap.docs[snap.docs.length - 1];
+      }
+    }
+
+    customerSearchIndexCache = { data: allCustomers, timestamp: Date.now() };
+    return allCustomers;
+  })().finally(() => {
+    inflightCustomerIndexPromise = null;
+  });
+
+  return inflightCustomerIndexPromise;
 };
 
 export const getActiveCustomersForDropdown = async (
@@ -128,31 +284,46 @@ export const getCustomersPaginated = async (
   pageSize = CUSTOMER_PAGE_SIZE
 ): Promise<PaginatedCustomersResult> => {
   if (!db) {
-    return { customers: [], lastDoc: null, hasMore: false };
+    return { customers: [], lastDoc: null, hasMore: false, isSearchMode: false };
   }
 
   try {
     const customersRef = collection(db, 'customers');
-    let qConstraints: any[] = [];
+    const hasSearchTerm = Boolean(filters.searchTerm && filters.searchTerm.trim());
+    const hasBalanceFilter = Boolean(filters.balanceStatus && filters.balanceStatus !== 'all');
 
-    // Filter by Active Status
+    // Global Search / Balance Filter Mode: search complete customer dataset once via 3-minute cache
+    // and show ALL matching customers together without requiring Next Page navigation.
+    if (hasSearchTerm || hasBalanceFilter) {
+      const allCustomers = await getCachedAllCustomersIndex();
+      const matched = filterAndSortCustomers(allCustomers, filters);
+
+      return {
+        customers: matched,
+        lastDoc: null,
+        hasMore: false,
+        isSearchMode: true,
+        totalMatches: matched.length,
+      };
+    }
+
+    // Standard Paginated Listing Mode (when search & balance filters are cleared)
+    const qConstraints: any[] = [];
+
     if (filters.status === 'active') {
       qConstraints.push(where('isActive', '==', true));
     } else if (filters.status === 'inactive') {
       qConstraints.push(where('isActive', '==', false));
     }
 
-    // Filter by Customer Archetype
     if (filters.type && filters.type !== 'all') {
       qConstraints.push(where('type', '==', filters.type));
     }
 
-    // Cursor pagination
     if (cursorDoc) {
       qConstraints.push(startAfter(cursorDoc));
     }
 
-    // Fetch pageSize + 1 to detect hasMore without count queries
     qConstraints.push(limit(pageSize + 1));
 
     const q = query(customersRef, ...qConstraints);
@@ -164,34 +335,10 @@ export const getCustomersPaginated = async (
       docs = docs.slice(0, pageSize);
     }
 
-    let customers: CustomerDocument[] = docs.map((docSnap) => ({
+    const customers: CustomerDocument[] = docs.map((docSnap) => ({
       ...(docSnap.data() as CustomerDocument),
       id: docSnap.id,
     }));
-
-    // In-memory filter for balance status
-    if (filters.balanceStatus && filters.balanceStatus !== 'all') {
-      customers = customers.filter((c) => {
-        const bal = c.currentBalance || 0;
-        if (filters.balanceStatus === 'has_balance') return bal > 0;
-        if (filters.balanceStatus === 'zero_balance') return bal === 0;
-        if (filters.balanceStatus === 'advance') return bal < 0;
-        return true;
-      });
-    }
-
-    // In-memory filter for client search term
-    if (filters.searchTerm && filters.searchTerm.trim()) {
-      const term = filters.searchTerm.trim().toLowerCase();
-      customers = customers.filter((c) =>
-        (c.name && c.name.toLowerCase().includes(term)) ||
-        (c.shopName && c.shopName.toLowerCase().includes(term)) ||
-        (c.phone && c.phone.toLowerCase().includes(term)) ||
-        (c.secondaryPhone && c.secondaryPhone.toLowerCase().includes(term)) ||
-        (c.city && c.city.toLowerCase().includes(term)) ||
-        (c.address && c.address.toLowerCase().includes(term))
-      );
-    }
 
     const lastDoc = docs.length > 0 ? docs[docs.length - 1] : null;
 
@@ -199,10 +346,11 @@ export const getCustomersPaginated = async (
       customers,
       lastDoc,
       hasMore,
+      isSearchMode: false,
     };
   } catch (err) {
     console.error('Error fetching paginated customers:', err);
-    return { customers: [], lastDoc: null, hasMore: false };
+    return { customers: [], lastDoc: null, hasMore: false, isSearchMode: false };
   }
 };
 
@@ -353,6 +501,18 @@ export const updateCustomer = async (
 
   const docRef = doc(db, 'customers', id);
   await updateDoc(docRef, payload);
+
+  let updatedBalance = existing.currentBalance;
+  if (updates.initialBalance !== undefined) {
+    const res = await upsertCustomerOpeningBalanceTransaction(
+      id,
+      Number(updates.initialBalance) || 0,
+      userId,
+      userEmail
+    );
+    updatedBalance = res.newBalance;
+  }
+
   invalidateCustomerCache();
 
   // Asynchronously synchronize Khata portal
@@ -369,7 +529,7 @@ export const updateCustomer = async (
     userEmail
   );
 
-  return { ...existing, ...payload };
+  return { ...existing, ...payload, currentBalance: updatedBalance };
 };
 
 export const toggleCustomerStatus = async (

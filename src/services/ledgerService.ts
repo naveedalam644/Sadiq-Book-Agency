@@ -246,6 +246,13 @@ export const recordCustomerPaymentTransaction = async (
   }
 
   try {
+    const { invalidateCustomerCache } = await import('./customerService');
+    invalidateCustomerCache();
+  } catch {
+    // Graceful fallback
+  }
+
+  try {
     const { syncCustomerPortal } = await import('./customerPortalService');
     syncCustomerPortal(input.customerId).catch((portalErr) =>
       console.warn('Customer portal sync notice after payment:', portalErr)
@@ -265,13 +272,246 @@ export const recordCustomerPaymentTransaction = async (
 };
 
 /**
+ * Pure helper to compute differential delta when setting or updating a customer's
+ * Previous Paper Khata opening balance without overwriting existing invoice/payment activity.
+ */
+export const computeCustomerOpeningBalanceDelta = (params: {
+  currentBalance: number;
+  previousOpeningBalance: number;
+  nextOpeningBalance: number;
+}): {
+  oldOpening: number;
+  newOpening: number;
+  delta: number;
+  nextCurrentBalance: number;
+} => {
+  const oldOpening = Math.round((Number(params.previousOpeningBalance) || 0) * 100) / 100;
+  const newOpening = Math.round((Number(params.nextOpeningBalance) || 0) * 100) / 100;
+  const delta = Math.round((newOpening - oldOpening) * 100) / 100;
+  const curBal = Math.round((Number(params.currentBalance) || 0) * 100) / 100;
+  const nextCurrentBalance = Math.round((curBal + delta) * 100) / 100;
+  return { oldOpening, newOpening, delta, nextCurrentBalance };
+};
+
+export interface CustomerOpeningBalanceInfo {
+  openingBalance: number;
+  ledgerDocId: string;
+  exists: boolean;
+  entry?: CustomerLedgerDocument;
+}
+
+export const getCanonicalCustomerOpeningLedgerId = (customerId: string): string =>
+  `OPENING_CUST_${customerId}`;
+
+/**
+ * Retrieves a customer's existing customer-level Previous Paper Khata opening balance entry (if any).
+ * Checks deterministic canonical doc ID first, then falls back to legacy non-sub-account opening rows.
+ */
+export const getCustomerOpeningBalanceInfo = async (
+  customerId: string
+): Promise<CustomerOpeningBalanceInfo> => {
+  const canonicalId = getCanonicalCustomerOpeningLedgerId(customerId);
+  if (!db || !customerId) {
+    return { openingBalance: 0, ledgerDocId: canonicalId, exists: false };
+  }
+
+  try {
+    const canonicalSnap = await getDoc(doc(db, 'customerLedger', canonicalId));
+    if (canonicalSnap.exists()) {
+      const data = canonicalSnap.data() as CustomerLedgerDocument;
+      const amt = Math.round((Number(data.amount) || 0) * 100) / 100;
+      const signed = data.entryType === 'credit' ? -amt : amt;
+      return {
+        openingBalance: signed,
+        ledgerDocId: canonicalId,
+        exists: true,
+        entry: { ...data, id: canonicalSnap.id },
+      };
+    }
+
+    // Fallback: inspect customerLedger docs for legacy random-ID opening entry
+    const snap = await getDocs(
+      query(collection(db, 'customerLedger'), where('customerId', '==', customerId), limit(200))
+    );
+    const matches: CustomerLedgerDocument[] = [];
+    snap.forEach((d) => {
+      const row = { ...(d.data() as CustomerLedgerDocument), id: d.id };
+      const desc = (row.description || '').toLowerCase();
+      const isSubOpening = row.id.startsWith('OPENING_SUB_') || Boolean(row.subAccountId);
+      if (
+        !isSubOpening &&
+        !row.referenceInvoiceNo &&
+        (row.id.startsWith('OPENING_CUST_') || desc.includes('opening balance'))
+      ) {
+        matches.push(row);
+      }
+    });
+
+    if (matches.length > 0) {
+      matches.sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''));
+      const latest = matches[0];
+      const amt = Math.round((Number(latest.amount) || 0) * 100) / 100;
+      const signed = latest.entryType === 'credit' ? -amt : amt;
+      return {
+        openingBalance: signed,
+        ledgerDocId: latest.id,
+        exists: true,
+        entry: latest,
+      };
+    }
+  } catch (err) {
+    console.warn(`Failed to load opening balance info for ${customerId}:`, err);
+  }
+
+  return { openingBalance: 0, ledgerDocId: canonicalId, exists: false };
+};
+
+/**
+ * ---------------------------------------------------------------------------------
+ * FIRESTORE COST ACCOUNTING:
+ * Operation: Add or Update Customer Previous Paper Khata / Opening Balance
+ * Transaction Reads: 2 reads (customers/{customerId} + existing opening ledger doc)
+ * Transaction Writes: 2 writes (customers update + single idempotent opening ledger upsert/delete)
+ * - Never overwrites existing invoices or payments; applies exact differential delta.
+ * - Never creates duplicate opening-balance ledger entries on repeat edits.
+ * ---------------------------------------------------------------------------------
+ */
+export const upsertCustomerOpeningBalanceTransaction = async (
+  customerId: string,
+  openingBalance: number,
+  userId = 'system',
+  userEmail = 'admin@sadiqbookagency.com'
+): Promise<{
+  newBalance: number;
+  openingBalance: number;
+  delta: number;
+  ledgerDocId: string;
+}> => {
+  if (!db || !customerId) {
+    throw new Error('Firestore not initialized or invalid customer ID');
+  }
+
+  const info = await getCustomerOpeningBalanceInfo(customerId);
+  const targetLedgerId = info.ledgerDocId || getCanonicalCustomerOpeningLedgerId(customerId);
+  const customerRef = doc(db, 'customers', customerId);
+  const ledgerRef = doc(db, 'customerLedger', targetLedgerId);
+  const now = new Date().toISOString();
+  const dateStr = getBusinessTodayYMD();
+
+  let finalBalance = 0;
+  let finalDelta = 0;
+  const cleanTargetOpening = Math.round((Number(openingBalance) || 0) * 100) / 100;
+  let didModify = false;
+
+  await runTransaction(db, async (transaction) => {
+    const [customerSnap, existingLedgerSnap] = await Promise.all([
+      transaction.get(customerRef),
+      transaction.get(ledgerRef),
+    ]);
+
+    if (!customerSnap.exists()) {
+      throw new Error(`Customer ${customerId} does not exist.`);
+    }
+
+    const customerData = customerSnap.data() as CustomerDocument;
+    const prevCurrentBal = Number(customerData.currentBalance) || 0;
+
+    let oldOpening = 0;
+    let existingEntryData: CustomerLedgerDocument | undefined;
+    if (existingLedgerSnap.exists()) {
+      existingEntryData = existingLedgerSnap.data() as CustomerLedgerDocument;
+      const amt = Math.round((Number(existingEntryData.amount) || 0) * 100) / 100;
+      oldOpening = existingEntryData.entryType === 'credit' ? -amt : amt;
+    }
+
+    const { delta, nextCurrentBalance } = computeCustomerOpeningBalanceDelta({
+      currentBalance: prevCurrentBal,
+      previousOpeningBalance: oldOpening,
+      nextOpeningBalance: cleanTargetOpening,
+    });
+
+    finalBalance = nextCurrentBalance;
+    finalDelta = delta;
+
+    // No-op guard if value is unchanged
+    if (delta === 0 && existingLedgerSnap.exists() === (cleanTargetOpening !== 0)) {
+      return;
+    }
+
+    didModify = true;
+
+    transaction.update(customerRef, {
+      currentBalance: nextCurrentBalance,
+      updatedAt: now,
+    });
+
+    if (cleanTargetOpening === 0) {
+      if (existingLedgerSnap.exists()) {
+        transaction.delete(ledgerRef);
+      }
+    } else {
+      const entry: CustomerLedgerDocument = {
+        id: ledgerRef.id,
+        customerId,
+        customerName: customerData.shopName || customerData.name,
+        entryType: cleanTargetOpening >= 0 ? 'debit' : 'credit',
+        description: 'Opening Balance (Paper Khata Transfer)',
+        amount: Math.abs(cleanTargetOpening),
+        runningBalance: nextCurrentBalance,
+        recordedByUserId: userId,
+        recordedByEmail: userEmail,
+        date: existingEntryData?.date || dateStr,
+        createdAt: existingEntryData?.createdAt || now,
+      };
+      transaction.set(ledgerRef, entry);
+    }
+  });
+
+  if (didModify) {
+    try {
+      const { invalidateFinancialReportsCache } = await import('./financialReportService');
+      invalidateFinancialReportsCache();
+    } catch {
+      // non-fatal
+    }
+    try {
+      const { invalidateCustomerCache } = await import('./customerService');
+      invalidateCustomerCache();
+    } catch {
+      // non-fatal
+    }
+    try {
+      const { syncCustomerPortal } = await import('./customerPortalService');
+      syncCustomerPortal(customerId).catch((portalErr) =>
+        console.warn('Customer portal sync notice after opening balance:', portalErr)
+      );
+    } catch {
+      // non-fatal
+    }
+
+    await logAuditEvent(
+      info.exists ? 'UPDATE_OPENING_BALANCE' : 'SET_OPENING_BALANCE',
+      'customerLedger',
+      `Set Previous Paper Khata opening balance of PKR ${cleanTargetOpening} (adjustment delta: PKR ${finalDelta}) for customer ${customerId}. New balance: PKR ${finalBalance}`,
+      customerId,
+      userId,
+      userEmail
+    );
+  }
+
+  return {
+    newBalance: finalBalance,
+    openingBalance: cleanTargetOpening,
+    delta: finalDelta,
+    ledgerDocId: targetLedgerId,
+  };
+};
+
+/**
  * ---------------------------------------------------------------------------------
  * FIRESTORE COST ACCOUNTING:
  * Operation: Set Customer Opening Balance from Paper Registers
- * Transaction Reads: Exactly 1 document read (customers/{customerId})
- * Transaction Writes: Exactly 2 writes (customers update + customerLedger opening entry)
- * Audit Logs: 1 write (asynchronous outside transaction)
- * Total Reads: 1 | Total Writes: 3
+ * Delegates to deterministic idempotent upsertCustomerOpeningBalanceTransaction.
  * ---------------------------------------------------------------------------------
  */
 export const setCustomerOpeningBalanceTransaction = async (
@@ -281,50 +521,9 @@ export const setCustomerOpeningBalanceTransaction = async (
   userEmail = 'admin@sadiqbookagency.com'
 ): Promise<void> => {
   if (!db || !customerId || openingBalance === 0) return;
-
-  const customerRef = doc(db, 'customers', customerId);
-  const ledgerRef = doc(collection(db, 'customerLedger'));
-  const now = new Date().toISOString();
-  const dateStr = getBusinessTodayYMD();
-
-  await runTransaction(db, async (transaction) => {
-    // 1. Transaction Read: Read customer document once
-    const customerSnap = await transaction.get(customerRef);
-    if (!customerSnap.exists()) {
-      throw new Error(`Customer ${customerId} does not exist.`);
-    }
-
-    const customerData = customerSnap.data() as CustomerDocument;
-    const balanceNum = Math.round(Number(openingBalance) * 100) / 100;
-
-    // 2. Transaction Write 1: Update customer document balance
-    transaction.update(customerRef, {
-      currentBalance: balanceNum,
-      updatedAt: now,
-    });
-
-    // 3. Transaction Write 2: Create initial ledger entry
-    const entry: CustomerLedgerDocument = {
-      id: ledgerRef.id,
-      customerId,
-      customerName: customerData.shopName || customerData.name,
-      entryType: balanceNum >= 0 ? 'debit' : 'credit',
-      description: 'Opening Balance (Paper Khata Transfer)',
-      amount: Math.abs(balanceNum),
-      runningBalance: balanceNum,
-      recordedByUserId: userId,
-      recordedByEmail: userEmail,
-      date: dateStr,
-      createdAt: now,
-    };
-    transaction.set(ledgerRef, entry);
-  });
-
-  await logAuditEvent(
-    'SET_OPENING_BALANCE',
-    'customerLedger',
-    `Set opening balance of PKR ${openingBalance} for customer ${customerId}`,
+  await upsertCustomerOpeningBalanceTransaction(
     customerId,
+    openingBalance,
     userId,
     userEmail
   );

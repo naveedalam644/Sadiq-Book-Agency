@@ -10,7 +10,7 @@ import { WhatsAppMessageModal } from '../common/WhatsAppMessageModal';
 import { WhatsAppIcon } from '../common/WhatsAppIcon';
 import { buildInvoiceWhatsAppMessage } from '../../utils/whatsappTemplates';
 import { getCustomerById } from '../../services/customerService';
-import { downloadInvoicePdf } from '../../utils/invoicePdfGenerator';
+import { downloadInvoicePdf, formatInvoicePdfFilename } from '../../utils/invoicePdfGenerator';
 import { generateInvoiceQrDataUrl } from '../../utils/qrCodeHelper';
 
 const PRINTER_STORAGE_KEY = 'sba_pos_printer_type';
@@ -79,9 +79,20 @@ export const A4InvoiceModal: React.FC<A4InvoiceModalProps> = ({
 
   const handlePrint = () => {
     setIsPrinting(true);
+    const previousTitle = document.title;
+    const printFilenameBase = formatInvoicePdfFilename(sale.invoiceNo).replace(/\.pdf$/i, '');
+    document.title = printFilenameBase;
+
+    const restoreTitle = () => {
+      document.title = previousTitle;
+    };
+    window.addEventListener('afterprint', restoreTitle, { once: true });
+
     setTimeout(() => {
       window.print();
       setIsPrinting(false);
+      // Fallback restore in environments where afterprint does not fire
+      setTimeout(restoreTitle, 1000);
     }, 150);
   };
 

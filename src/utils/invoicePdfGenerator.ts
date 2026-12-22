@@ -369,12 +369,21 @@ export function generateInvoicePdfBlob(sale: SaleDocument): Blob {
 }
 
 /**
+ * Formats an invoice number into a safe PDF filename (e.g. "INV-20261222-0015.pdf").
+ */
+export function formatInvoicePdfFilename(invoiceNo?: string): string {
+  const raw = (invoiceNo || '').trim();
+  if (!raw) return 'Invoice.pdf';
+  const safe = raw.replace(/[\\/:*?"<>|\s]+/g, '_').replace(/^_+|_+$/g, '');
+  return `${safe || 'Invoice'}.pdf`;
+}
+
+/**
  * Creates a File instance suitable for navigator.share({ files: [...] })
  */
 export function generateInvoicePdfFile(sale: SaleDocument): File {
   const blob = generateInvoicePdfBlob(sale);
-  const cleanInvoiceNo = sale.invoiceNo.replace(/[^A-Za-z0-9_-]/g, '_');
-  const filename = `Invoice_${cleanInvoiceNo}.pdf`;
+  const filename = formatInvoicePdfFilename(sale.invoiceNo);
   return new File([blob], filename, { type: 'application/pdf' });
 }
 
@@ -383,8 +392,7 @@ export function generateInvoicePdfFile(sale: SaleDocument): File {
  */
 export function downloadInvoicePdf(sale: SaleDocument): void {
   const blob = generateInvoicePdfBlob(sale);
-  const cleanInvoiceNo = sale.invoiceNo.replace(/[^A-Za-z0-9_-]/g, '_');
-  const filename = `Invoice_${cleanInvoiceNo}.pdf`;
+  const filename = formatInvoicePdfFilename(sale.invoiceNo);
 
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');
