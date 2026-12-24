@@ -1,8 +1,10 @@
-import React from 'react';
+import React, { useState, useEffect } from 'react';
 import { Calendar, Building2, CreditCard } from 'lucide-react';
 import { Modal } from '../common/Modal';
 import { Button } from '../common/Button';
-import type { PurchaseDocument } from '../../types/database';
+import type { PurchaseDocument, ProductDocument } from '../../types/database';
+import { getProductsByIds } from '../../services/productService';
+import { resolvePurchaseItemDisplayMeta } from '../../utils/purchaseFormHelpers';
 import { formatCurrency, formatNumber } from '../../utils/formatters';
 
 export interface PurchaseDetailModalProps {
@@ -16,6 +18,37 @@ export const PurchaseDetailModal: React.FC<PurchaseDetailModalProps> = ({
   onClose,
   purchase,
 }) => {
+  const [catalogMap, setCatalogMap] = useState<Map<string, ProductDocument>>(new Map());
+
+  useEffect(() => {
+    if (!isOpen || !purchase) {
+      setCatalogMap(new Map());
+      return;
+    }
+
+    const missingIds = (purchase.items || [])
+      .filter((it) => it.productId && (!it.publisherName || !it.seriesName || !it.targetClass))
+      .map((it) => it.productId);
+
+    if (missingIds.length === 0) return;
+
+    let cancelled = false;
+    getProductsByIds(missingIds)
+      .then((products) => {
+        if (cancelled) return;
+        const map = new Map<string, ProductDocument>();
+        for (const p of products) {
+          map.set(p.id, p);
+        }
+        setCatalogMap(map);
+      })
+      .catch(() => {});
+
+    return () => {
+      cancelled = true;
+    };
+  }, [isOpen, purchase]);
+
   if (!purchase) return null;
 
   return (
@@ -88,27 +121,40 @@ export const PurchaseDetailModal: React.FC<PurchaseDetailModalProps> = ({
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100">
-              {purchase.items.map((item, idx) => (
-                <tr key={idx} className="hover:bg-slate-50/50">
-                  <td className="px-3.5 py-2 text-slate-400 font-mono">{idx + 1}</td>
-                  <td className="px-3.5 py-2 font-medium text-slate-800">{item.productName}</td>
-                  <td className="px-3.5 py-2 text-center font-mono font-semibold text-slate-700">
-                    +{formatNumber(item.quantity)}
-                  </td>
-                  <td className="px-3.5 py-2 text-right font-mono text-slate-600">
-                    {item.mrp !== undefined && item.mrp > 0 ? formatCurrency(item.mrp) : '—'}
-                  </td>
-                  <td className="px-3.5 py-2 text-right font-mono text-slate-600">
-                    {item.publisherDiscountPercent !== undefined && item.publisherDiscountPercent > 0 ? `${item.publisherDiscountPercent}%` : '—'}
-                  </td>
-                  <td className="px-3.5 py-2 text-right font-mono text-slate-600">
-                    {formatCurrency(item.unitCost)}
-                  </td>
-                  <td className="px-3.5 py-2 text-right font-mono font-bold text-slate-900">
-                    {formatCurrency(item.totalCost)}
-                  </td>
-                </tr>
-              ))}
+              {purchase.items.map((item, idx) => {
+                const meta = resolvePurchaseItemDisplayMeta(
+                  item,
+                  item.productId ? catalogMap.get(item.productId) : undefined
+                );
+                return (
+                  <tr key={idx} className="hover:bg-slate-50/50">
+                    <td className="px-3.5 py-2 text-slate-400 font-mono">{idx + 1}</td>
+                    <td className="px-3.5 py-2">
+                      <div className="font-medium text-slate-800">{item.productName}</div>
+                      {meta.summaryParts.length > 0 && (
+                        <div className="text-[11px] font-normal text-slate-600 mt-0.5">
+                          {meta.summaryParts.join(' • ')}
+                        </div>
+                      )}
+                    </td>
+                    <td className="px-3.5 py-2 text-center font-mono font-semibold text-slate-700">
+                      +{formatNumber(item.quantity)}
+                    </td>
+                    <td className="px-3.5 py-2 text-right font-mono text-slate-600">
+                      {item.mrp !== undefined && item.mrp > 0 ? formatCurrency(item.mrp) : '—'}
+                    </td>
+                    <td className="px-3.5 py-2 text-right font-mono text-slate-600">
+                      {item.publisherDiscountPercent !== undefined && item.publisherDiscountPercent > 0 ? `${item.publisherDiscountPercent}%` : '—'}
+                    </td>
+                    <td className="px-3.5 py-2 text-right font-mono text-slate-600">
+                      {formatCurrency(item.unitCost)}
+                    </td>
+                    <td className="px-3.5 py-2 text-right font-mono font-bold text-slate-900">
+                      {formatCurrency(item.totalCost)}
+                    </td>
+                  </tr>
+                );
+              })}
             </tbody>
           </table>
         </div>

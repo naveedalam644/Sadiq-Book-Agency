@@ -10,7 +10,6 @@ import {
 import { useAuth } from '../hooks/useAuth';
 import { useToast } from '../hooks/useToast';
 import { Button } from '../components/common/Button';
-import { Badge } from '../components/common/Badge';
 import { Modal } from '../components/common/Modal';
 import { Table, type Column } from '../components/common/Table';
 import { SearchInput } from '../components/common/SearchInput';
@@ -254,19 +253,6 @@ export const Purchases: React.FC = () => {
         >
           {formatCurrency(row.remainingBalance)}
         </span>
-      ),
-    },
-    {
-      key: 'paymentMethod',
-      header: 'Payment Mode',
-      align: 'center',
-      render: (row) => (
-        <Badge
-          variant={row.paymentMethod === 'cash' ? 'success' : row.paymentMethod === 'bank_transfer' ? 'info' : 'warning'}
-          size="sm"
-        >
-          {row.paymentMethod.replace('_', ' ').toUpperCase()}
-        </Badge>
       ),
     },
     {

@@ -12,6 +12,7 @@ export interface PurchaseItemRow {
   sku?: string;
   categoryName?: string;
   classification?: ItemClassification;
+  publisherName?: string;
   authorOrPublisher?: string;
   targetClass?: string;
   className?: string;
@@ -811,6 +812,9 @@ export const addOrIncrementPurchaseItem = (
     if (!existing.seriesName && product.seriesName) {
       existing.seriesName = product.seriesName;
     }
+    if (!existing.publisherName && (product.publisherName || product.authorOrPublisher)) {
+      existing.publisherName = product.publisherName || product.authorOrPublisher;
+    }
     updated[existingIndex] = existing;
 
     return { updatedItems: updated, isIncrement: true, updatedIndex: existingIndex };
@@ -832,6 +836,7 @@ export const addOrIncrementPurchaseItem = (
     sku: product.sku,
     categoryName: product.categoryName || '',
     classification: product.classification,
+    publisherName: product.publisherName || product.authorOrPublisher || '',
     authorOrPublisher: product.authorOrPublisher || '',
     targetClass: product.targetClass || product.className,
     className: product.className || product.targetClass,
@@ -1213,4 +1218,75 @@ export const getRelevantClassesForInventoryScope = (params: {
       return a.label.localeCompare(b.label, undefined, { sensitivity: 'base' });
     })
     .map((entry) => entry.label);
+};
+
+/**
+ * In Purchase Intake (Books mode), keeps the product list empty until the user selects
+ * Publisher -> Series -> Class (or Publisher -> Class when that Publisher has zero Series).
+ */
+export const shouldDisplayPurchaseModalBooks = (params: {
+  publisherFilter: string;
+  seriesFilter: string;
+  classFilter: string;
+  seriesCount: number;
+}): boolean => {
+  const hasPub = Boolean(params.publisherFilter && params.publisherFilter !== 'all');
+  if (!hasPub) return false;
+
+  const hasSer = Boolean(params.seriesFilter && params.seriesFilter !== 'all');
+  const publisherHasNoSeries = params.seriesCount === 0;
+  if (!hasSer && !publisherHasNoSeries) return false;
+
+  const hasCls = Boolean(params.classFilter && params.classFilter !== 'all');
+  return hasCls;
+};
+
+export interface PurchaseItemDisplayMeta {
+  publisher: string;
+  series: string;
+  className: string;
+  summaryParts: string[];
+}
+
+/**
+ * Resolves compact display metadata (Pub, Series, Class) for Purchase Intake Edit rows
+ * and View Itemized Invoice rows, falling back cleanly to catalog product records when
+ * historical invoice items lack denormalized metadata snapshots.
+ */
+export const resolvePurchaseItemDisplayMeta = (
+  item: {
+    productId?: string;
+    publisherName?: string | null;
+    authorOrPublisher?: string | null;
+    seriesName?: string | null;
+    targetClass?: string | null;
+    className?: string | null;
+  },
+  catalogProduct?: Pick<
+    ProductDocument,
+    'publisherName' | 'authorOrPublisher' | 'seriesName' | 'targetClass' | 'className'
+  >
+): PurchaseItemDisplayMeta => {
+  const publisher = (
+    item.publisherName ||
+    catalogProduct?.publisherName ||
+    catalogProduct?.authorOrPublisher ||
+    item.authorOrPublisher ||
+    ''
+  ).trim();
+  const series = (item.seriesName || catalogProduct?.seriesName || '').trim();
+  const className = (
+    item.targetClass ||
+    item.className ||
+    catalogProduct?.targetClass ||
+    catalogProduct?.className ||
+    ''
+  ).trim();
+
+  const summaryParts: string[] = [];
+  if (publisher) summaryParts.push(`Pub: ${publisher}`);
+  if (series) summaryParts.push(`Series: ${series}`);
+  if (className) summaryParts.push(`Class: ${className}`);
+
+  return { publisher, series, className, summaryParts };
 };

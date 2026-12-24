@@ -31,6 +31,7 @@ export const KhataPaymentModal: React.FC<KhataPaymentModalProps> = ({
   const [amount, setAmount] = useState<number | ''>('');
   const [paymentMode, setPaymentMode] = useState<'cash' | 'bank_transfer' | 'cheque'>('cash');
   const [transactionReference, setTransactionReference] = useState('');
+  const [receiptNo, setReceiptNo] = useState('');
   const [paymentDate, setPaymentDate] = useState(() => getBusinessTodayYMD());
   const [notes, setNotes] = useState('');
   const [selectedSubAccountId, setSelectedSubAccountId] = useState<string>('');
@@ -63,6 +64,7 @@ export const KhataPaymentModal: React.FC<KhataPaymentModalProps> = ({
       );
       setPaymentMode('cash');
       setTransactionReference('');
+      setReceiptNo('');
       setPaymentDate(getBusinessTodayYMD());
       setNotes('');
       setFormError(null);
@@ -137,6 +139,7 @@ export const KhataPaymentModal: React.FC<KhataPaymentModalProps> = ({
         amount: numAmount,
         paymentMode,
         transactionReference: transactionReference.trim() || undefined,
+        receiptNo: receiptNo.trim() || undefined,
         paymentDate,
         notes: notes.trim() || undefined,
         subAccountId: selectedSubAccount?.id || undefined,
@@ -180,13 +183,21 @@ export const KhataPaymentModal: React.FC<KhataPaymentModalProps> = ({
     createdAt: new Date().toISOString(),
   } : null;
 
+  const customerDisplayLabel = customer?.shopName
+    ? `${customer.shopName} (${customer.name})`
+    : customer?.name || '';
+
   return (
     <>
       <Modal
         isOpen={isOpen}
         onClose={handleClose}
-        title={paymentSuccess ? "Payment Receipt Voucher" : "Record Customer Khata Payment Receipt"}
-        description={`Customer: ${customer?.shopName ? `${customer.shopName} (${customer.name})` : customer?.name || ''}`}
+        title={
+          paymentSuccess
+            ? 'Payment Receipt Voucher'
+            : `Record Payment from Customer: ${customerDisplayLabel}`
+        }
+        description={paymentSuccess ? `Customer: ${customerDisplayLabel}` : undefined}
         size="md"
         footer={
           paymentSuccess ? (
@@ -209,38 +220,7 @@ export const KhataPaymentModal: React.FC<KhataPaymentModalProps> = ({
                 </Button>
               </div>
             </div>
-          ) : (
-            <div className="flex items-center justify-between w-full">
-              <div className="text-xs text-slate-500">
-                Post-Payment Balance:{' '}
-                <span
-                  className={`font-mono font-bold ${
-                    remainingBalance > 0
-                      ? 'text-rose-600'
-                      : remainingBalance < 0
-                      ? 'text-sky-600'
-                      : 'text-emerald-600'
-                  }`}
-                >
-                  {formatCurrency(remainingBalance)}
-                </span>
-              </div>
-              <div className="flex items-center gap-2">
-                <Button variant="outline" type="button" onClick={handleClose} disabled={isSubmitting}>
-                  Cancel
-                </Button>
-                <Button
-                  variant="gold"
-                  type="submit"
-                  form="khata-payment-form"
-                  isLoading={isSubmitting}
-                  disabled={isSubmitting || !numAmount || numAmount <= 0}
-                >
-                  Record Payment
-                </Button>
-              </div>
-            </div>
-          )
+          ) : undefined
         }
       >
         {paymentSuccess ? (
@@ -310,40 +290,37 @@ export const KhataPaymentModal: React.FC<KhataPaymentModalProps> = ({
         ) : (
           <form id="khata-payment-form" onSubmit={handleSubmit} className="space-y-4">
             {formError && (
-              <div className="p-3 bg-rose-50 border border-rose-200 text-rose-700 rounded-xl text-xs font-semibold flex items-center gap-2">
-                <AlertCircle className="w-4 h-4 shrink-0" />
+              <div className="bg-rose-50 border border-rose-200 text-rose-700 px-3 py-2 rounded-xl text-xs flex items-center gap-2">
+                <AlertCircle className="w-4 h-4 shrink-0 text-rose-600" />
                 <span>{formError}</span>
               </div>
             )}
 
-            {/* Current Outstanding Balance Card */}
-            <div className="p-3.5 bg-slate-50 border border-slate-200 rounded-xl flex items-center justify-between">
+            {/* Balance Status Banner */}
+            <div className="bg-slate-50 border border-slate-200 rounded-xl p-3 flex items-center justify-between">
               <div>
-                <span className="text-[10px] font-bold text-slate-500 uppercase tracking-wider block">
+                <span className="text-[11px] text-slate-500 uppercase tracking-wider block font-semibold">
                   Current Outstanding Balance
                 </span>
                 <span
-                  className={`font-mono text-lg font-black ${
-                    currentBal > 0 ? 'text-rose-700' : currentBal < 0 ? 'text-sky-700' : 'text-emerald-700'
+                  className={`text-lg font-black ${
+                    currentBal > 0 ? 'text-rose-600' : currentBal < 0 ? 'text-sky-600' : 'text-emerald-600'
                   }`}
                 >
                   {formatCurrency(currentBal)}
                 </span>
               </div>
-              <div className="text-right text-[11px] text-slate-500">
-                {currentBal > 0 ? (
-                  <span className="bg-rose-100/70 text-rose-800 font-bold px-2 py-0.5 rounded-full border border-rose-200">
-                    Customer Owes Udhaar
-                  </span>
-                ) : currentBal < 0 ? (
-                  <span className="bg-sky-100/70 text-sky-800 font-bold px-2 py-0.5 rounded-full border border-sky-200">
-                    Advance Deposit Balance
-                  </span>
-                ) : (
-                  <span className="bg-emerald-100/70 text-emerald-800 font-bold px-2 py-0.5 rounded-full border border-emerald-200">
-                    Account Fully Cleared
-                  </span>
-                )}
+              <div className="text-right">
+                <span className="text-[11px] text-slate-500 uppercase tracking-wider block font-semibold">
+                  Remaining After Payment
+                </span>
+                <span
+                  className={`text-lg font-black ${
+                    remainingBalance <= 0 ? 'text-emerald-600' : 'text-slate-800'
+                  }`}
+                >
+                  {formatCurrency(remainingBalance)}
+                </span>
               </div>
             </div>
 
@@ -395,7 +372,7 @@ export const KhataPaymentModal: React.FC<KhataPaymentModalProps> = ({
             {/* Payment Amount & Date */}
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <Input
-                label="Payment Amount Received (PKR) *"
+                label="Payment Amount (PKR) *"
                 type="number"
                 min="1"
                 step="any"
@@ -415,38 +392,73 @@ export const KhataPaymentModal: React.FC<KhataPaymentModalProps> = ({
               />
             </div>
 
-            {/* Payment Mode */}
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-              <Select
-                label="Payment Mode *"
-                value={paymentMode}
-                onChange={(e) => setPaymentMode(e.target.value as any)}
-                options={[
-                  { value: 'cash', label: 'Cash at Counter' },
-                  { value: 'bank_transfer', label: 'Bank Transfer (Meezan / HBL / EasyPaisa)' },
-                  { value: 'cheque', label: 'Bank Cheque' },
-                ]}
-              />
+            {/* Payment Method */}
+            <Select
+              label="Payment Method *"
+              value={paymentMode}
+              onChange={(e) => setPaymentMode(e.target.value as any)}
+              options={[
+                { value: 'cash', label: 'Cash at Counter' },
+                { value: 'bank_transfer', label: 'Bank Transfer (Meezan / HBL / EasyPaisa)' },
+                { value: 'cheque', label: 'Bank Cheque' },
+              ]}
+              required
+            />
 
+            {/* Reference / Cheque No & Receipt / Voucher # */}
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <Input
-                label={paymentMode === 'cheque' ? 'Cheque Number *' : 'Transaction / Deposit Ref'}
+                label={paymentMode === 'cheque' ? 'Cheque Number *' : 'Transaction Ref / Slip #'}
+                type="text"
                 placeholder={paymentMode === 'cheque' ? 'e.g. CHQ-99042' : 'e.g. TID-77881 / Cash Slip'}
                 value={transactionReference}
                 onChange={(e) => setTransactionReference(e.target.value)}
                 required={paymentMode === 'cheque'}
               />
+
+              <Input
+                label="Receipt / Voucher # (Optional)"
+                type="text"
+                placeholder="Leave empty for auto-generated"
+                value={receiptNo}
+                onChange={(e) => setReceiptNo(e.target.value)}
+              />
             </div>
 
-            <Input
-              label="Remarks / Voucher Notes"
-              placeholder="e.g. Paid by brother Haji Aslam at shop / Weekly installment"
-              value={notes}
-              onChange={(e) => setNotes(e.target.value)}
-            />
+            {/* Payment Notes / Remarks */}
+            <div>
+              <label className="block text-xs font-semibold text-slate-700 mb-1">
+                Payment Notes / Remarks
+              </label>
+              <textarea
+                value={notes}
+                onChange={(e) => setNotes(e.target.value)}
+                rows={2}
+                className="w-full px-3 py-2 border border-slate-300 rounded-xl text-xs focus:outline-none focus:ring-2 focus:ring-[#071F49]/20"
+                placeholder="e.g. Paid by brother Haji Aslam at shop / Weekly installment"
+              />
+            </div>
 
-            <p className="text-[10px] text-slate-400 italic">
-              * A Firestore double-entry transaction will execute atomically: reducing customer balance, recording an immutable ledger credit entry, and generating a payment voucher.
-            </p>
+            {/* Modal Footer Actions */}
+            <div className="flex items-center justify-end gap-2 pt-3 border-t border-slate-200">
+              <Button type="button" variant="outline" onClick={handleClose} disabled={isSubmitting}>
+                Cancel
+              </Button>
+              <Button
+                type="submit"
+                className="bg-[#071F49] hover:bg-[#071F49]/90 text-white font-bold"
+                disabled={isSubmitting || !numAmount || numAmount <= 0}
+              >
+                {isSubmitting ? (
+                  'Recording Payment...'
+                ) : (
+                  <span className="flex items-center gap-1.5">
+                    <CheckCircle2 className="w-4 h-4" />
+                    Record Payment ({formatCurrency(numAmount)})
+                  </span>
+                )}
+              </Button>
+            </div>
           </form>
         )}
       </Modal>

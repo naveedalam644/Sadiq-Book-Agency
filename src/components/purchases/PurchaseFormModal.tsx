@@ -14,7 +14,6 @@ import {
   Package,
   Maximize2,
   Minimize2,
-  GraduationCap,
 } from 'lucide-react';
 import { Modal } from '../common/Modal';
 import { Input } from '../common/Input';
@@ -38,7 +37,10 @@ import {
   type CreatePurchaseInput,
   checkPurchaseInvoiceUnique,
 } from '../../services/purchaseService';
-import { getProductsPaginated } from '../../services/productService';
+import {
+  getProductsPaginated,
+  getProductsByIds,
+} from '../../services/productService';
 import { getActivePublishers } from '../../services/publisherService';
 import { getActiveSeriesByPublisher } from '../../services/seriesService';
 import { STANDARD_CLASSES } from '../../services/syllabusService';
@@ -51,6 +53,9 @@ import {
   updatePurchaseItemField,
   calculatePurchaseInvoiceTotals,
   sortProductsByClassSequence,
+  shouldDisplayPurchaseModalBooks,
+  getRelevantClassesForInventoryScope,
+  resolvePurchaseItemDisplayMeta,
 } from '../../utils/purchaseFormHelpers';
 
 export type { PurchaseItemRow };
@@ -117,6 +122,7 @@ export const PurchaseFormModal: React.FC<PurchaseFormModalProps> = ({
   // Book Mode Hierarchy: Publisher > Series > Class
   const [publishersList, setPublishersList] = useState<PublisherDocument[]>([]);
   const [seriesList, setSeriesList] = useState<SeriesDocument[]>([]);
+  const [publisherScopeProducts, setPublisherScopeProducts] = useState<ProductDocument[]>([]);
   const [publisherFilter, setPublisherFilter] = useState('all');
   const [seriesFilter, setSeriesFilter] = useState('all');
   const [classFilter, setClassFilter] = useState('all');
@@ -140,16 +146,50 @@ export const PurchaseFormModal: React.FC<PurchaseFormModalProps> = ({
     }
   }, [isOpen]);
 
-  // Load Series cascading for selected Publisher
+  // Load Series & Scoped Products cascading for selected Publisher
   useEffect(() => {
     if (publisherFilter && publisherFilter !== 'all') {
       getActiveSeriesByPublisher(publisherFilter)
         .then(setSeriesList)
         .catch(() => setSeriesList([]));
+      getProductsPaginated({ publisherId: publisherFilter, status: 'all' }, null)
+        .then((res) => {
+          setPublisherScopeProducts(res.products);
+          if (res.products.length > 0) {
+            setAvailableProducts((prev) => {
+              const map = new Map<string, ProductDocument>();
+              prev.forEach((p) => map.set(p.id, p));
+              res.products.forEach((p) => map.set(p.id, p));
+              return Array.from(map.values());
+            });
+          }
+        })
+        .catch(() => setPublisherScopeProducts([]));
     } else {
       setSeriesList([]);
+      setPublisherScopeProducts([]);
     }
   }, [publisherFilter]);
+
+  const selectedPublisherObj = publishersList.find((pub) => pub.id === publisherFilter);
+  const selectedSeriesObj = seriesList.find((ser) => ser.id === seriesFilter);
+  const availableClassesForSelection = useMemo(
+    () =>
+      getRelevantClassesForInventoryScope({
+        publisherProducts: publisherScopeProducts,
+        seriesId: seriesFilter,
+        seriesName: selectedSeriesObj?.name,
+        standardClasses: STANDARD_CLASSES,
+      }),
+    [publisherScopeProducts, seriesFilter, selectedSeriesObj?.name]
+  );
+
+  const isBooksHierarchyComplete = shouldDisplayPurchaseModalBooks({
+    publisherFilter,
+    seriesFilter,
+    classFilter,
+    seriesCount: seriesList.length,
+  });
 
   // Auto-dismiss feedback message after 3 seconds
   const feedbackTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -200,6 +240,10 @@ export const PurchaseFormModal: React.FC<PurchaseFormModalProps> = ({
         (initialData.items || []).map((it) => ({
           productId: it.productId,
           productName: it.productName,
+          sku: it.sku,
+          publisherName: it.publisherName,
+          seriesName: it.seriesName,
+          targetClass: it.targetClass,
           quantity: it.quantity,
           mrp: it.mrp !== undefined ? it.mrp : '',
           publisherDiscountPercent: it.publisherDiscountPercent !== undefined ? it.publisherDiscountPercent : '',
@@ -207,6 +251,23 @@ export const PurchaseFormModal: React.FC<PurchaseFormModalProps> = ({
           totalCost: it.totalCost,
         }))
       );
+      const missingMetaIds = (initialData.items || [])
+        .filter((it) => it.productId && (!it.publisherName || !it.seriesName || !it.targetClass))
+        .map((it) => it.productId);
+      if (missingMetaIds.length > 0) {
+        getProductsByIds(missingMetaIds)
+          .then((fetched) => {
+            if (fetched.length > 0) {
+              setAvailableProducts((prev) => {
+                const map = new Map<string, ProductDocument>();
+                prev.forEach((p) => map.set(p.id, p));
+                fetched.forEach((p) => map.set(p.id, p));
+                return Array.from(map.values());
+              });
+            }
+          })
+          .catch(() => {});
+      }
     } else {
       setSupplierId(suppliers.length > 0 ? suppliers[0].id : '');
       setPurchaseInvoiceNo(generateInitialInvoiceNo());
@@ -242,6 +303,10 @@ export const PurchaseFormModal: React.FC<PurchaseFormModalProps> = ({
   // Search & load products from Firestore whenever filters or search terms change
   useEffect(() => {
     if (!isOpen) return;
+    if (intakeMode === 'books' && !isBooksHierarchyComplete) {
+      setIsSearching(false);
+      return;
+    }
 
     let isMounted = true;
     const term = searchTerm.trim();
@@ -264,6 +329,7 @@ export const PurchaseFormModal: React.FC<PurchaseFormModalProps> = ({
             searchTerm: term || undefined,
             publisherId: publisherFilter !== 'all' ? publisherFilter : undefined,
             seriesId: seriesFilter !== 'all' ? seriesFilter : undefined,
+            seriesName: selectedSeriesObj?.name,
             targetClass: classFilter !== 'all' ? classFilter : undefined,
             classification:
               classificationFilter !== 'all'
@@ -295,9 +361,12 @@ export const PurchaseFormModal: React.FC<PurchaseFormModalProps> = ({
       clearTimeout(timer);
     };
   }, [
+    intakeMode,
+    isBooksHierarchyComplete,
     searchTerm,
     publisherFilter,
     seriesFilter,
+    selectedSeriesObj?.name,
     classFilter,
     categoryFilter,
     classificationFilter,
@@ -307,13 +376,15 @@ export const PurchaseFormModal: React.FC<PurchaseFormModalProps> = ({
 
   // In-memory filtered matching products: Dedicated Flow for Books vs Notebooks & Other Items
   const matchingProducts = useMemo(() => {
+    if (intakeMode === 'books' && !isBooksHierarchyComplete) {
+      return [];
+    }
+
     const filtered = availableProducts.filter((p) => {
       if (intakeMode === 'books') {
         // Books Flow: Must be a book, and match Publisher > Series > Class
         const isBook = p.classification === 'book' || !p.classification;
         if (!isBook && !searchTerm.trim()) return false;
-        const selectedPub = publishersList.find((pub) => pub.id === publisherFilter);
-        const selectedSer = seriesList.find((ser) => ser.id === seriesFilter);
         return matchesProductSearch(
           p,
           searchTerm,
@@ -323,8 +394,8 @@ export const PurchaseFormModal: React.FC<PurchaseFormModalProps> = ({
           publisherFilter,
           seriesFilter,
           classFilter,
-          selectedPub?.name,
-          selectedSer?.name
+          selectedPublisherObj?.name,
+          selectedSeriesObj?.name
         );
       } else {
         // Notebooks & Other Items Flow: Must NOT be book, and match Item Classification > Category
@@ -344,6 +415,7 @@ export const PurchaseFormModal: React.FC<PurchaseFormModalProps> = ({
   }, [
     availableProducts,
     intakeMode,
+    isBooksHierarchyComplete,
     searchTerm,
     publisherFilter,
     seriesFilter,
@@ -351,9 +423,17 @@ export const PurchaseFormModal: React.FC<PurchaseFormModalProps> = ({
     categoryFilter,
     classificationFilter,
     authorFilter,
-    publishersList,
-    seriesList,
+    selectedPublisherObj?.name,
+    selectedSeriesObj?.name,
   ]);
+
+  const productCatalogMap = useMemo(() => {
+    const map = new Map<string, ProductDocument>();
+    for (const p of availableProducts) {
+      if (p && p.id) map.set(p.id, p);
+    }
+    return map;
+  }, [availableProducts]);
 
   // Recalculate financial totals with 2-decimal precision
   const numDiscount = Number(discountAmount) || 0;
@@ -708,10 +788,11 @@ export const PurchaseFormModal: React.FC<PurchaseFormModalProps> = ({
                     onChange={(e) => {
                       setPublisherFilter(e.target.value);
                       setSeriesFilter('all');
+                      setClassFilter('all');
                     }}
                     className="w-full text-xs bg-white border border-slate-300 rounded-lg py-1 px-2 text-slate-800 focus:outline-none focus:border-[#071F49]"
                   >
-                    <option value="all">All Publishers</option>
+                    <option value="all">Select Publisher...</option>
                     {publishersList.map((pub) => (
                       <option key={pub.id} value={pub.id}>
                         {pub.name}
@@ -728,7 +809,10 @@ export const PurchaseFormModal: React.FC<PurchaseFormModalProps> = ({
                   </label>
                   <select
                     value={seriesFilter}
-                    onChange={(e) => setSeriesFilter(e.target.value)}
+                    onChange={(e) => {
+                      setSeriesFilter(e.target.value);
+                      setClassFilter('all');
+                    }}
                     disabled={publisherFilter === 'all'}
                     className="w-full text-xs bg-white border border-slate-300 rounded-lg py-1 px-2 text-slate-800 focus:outline-none focus:border-[#071F49] disabled:bg-slate-100 disabled:text-slate-400"
                   >
@@ -736,8 +820,8 @@ export const PurchaseFormModal: React.FC<PurchaseFormModalProps> = ({
                       {publisherFilter === 'all'
                         ? 'Select Publisher first'
                         : seriesList.length === 0
-                        ? 'No Series (All Titles)'
-                        : 'All Series'}
+                        ? 'No Series (Select Class)'
+                        : 'Select Series...'}
                     </option>
                     {seriesList.map((ser) => (
                       <option key={ser.id} value={ser.id}>
@@ -756,10 +840,17 @@ export const PurchaseFormModal: React.FC<PurchaseFormModalProps> = ({
                   <select
                     value={classFilter}
                     onChange={(e) => setClassFilter(e.target.value)}
-                    className="w-full text-xs bg-white border border-slate-300 rounded-lg py-1 px-2 text-slate-800 focus:outline-none focus:border-[#071F49]"
+                    disabled={publisherFilter === 'all' || (seriesList.length > 0 && seriesFilter === 'all')}
+                    className="w-full text-xs bg-white border border-slate-300 rounded-lg py-1 px-2 text-slate-800 focus:outline-none focus:border-[#071F49] disabled:bg-slate-100 disabled:text-slate-400"
                   >
-                    <option value="all">All Classes</option>
-                    {STANDARD_CLASSES.map((cls) => (
+                    <option value="all">
+                      {publisherFilter === 'all'
+                        ? 'Select Publisher first'
+                        : seriesList.length > 0 && seriesFilter === 'all'
+                        ? 'Select Series first'
+                        : 'Select Class...'}
+                    </option>
+                    {availableClassesForSelection.map((cls) => (
                       <option key={cls} value={cls}>
                         {cls}
                       </option>
@@ -879,7 +970,9 @@ export const PurchaseFormModal: React.FC<PurchaseFormModalProps> = ({
               >
                 {matchingProducts.length === 0 ? (
                   <div className="py-8 text-center text-xs text-slate-400">
-                    No products match the search query and filter criteria.
+                    {intakeMode === 'books' && !isBooksHierarchyComplete
+                      ? 'Please select Publisher → Series → Class above to display matching books.'
+                      : 'No products match the selected filter and search criteria.'}
                   </div>
                 ) : (
                   matchingProducts.map((p) => {
@@ -890,90 +983,50 @@ export const PurchaseFormModal: React.FC<PurchaseFormModalProps> = ({
                       p.targetClass ||
                       p.className ||
                       (p.edition && /class|grade|prep|nursery|kg/i.test(p.edition) ? p.edition : undefined);
+                    const resolvedPublisher = p.publisherName || p.authorOrPublisher || '';
+                    const resolvedMrp = Number(p.mrp || p.retailPrice) || 0;
                     const currentEnteredQty = inputQuantities[p.id] ?? 1;
 
                     return (
                       <div
                         key={p.id}
-                        className="px-3.5 py-2.5 sm:py-3 flex items-center justify-between gap-3 hover:bg-blue-50/40 transition border-b border-slate-100 last:border-b-0"
+                        className="px-3.5 py-2 flex items-center justify-between gap-3 hover:bg-blue-50/40 transition border-b border-slate-100 last:border-b-0"
                       >
                         <div className="min-w-0 flex-1">
-                          <div className="flex items-center gap-1.5 flex-wrap">
-                            <span className="font-bold text-xs sm:text-sm text-slate-900 truncate">
-                              {p.title}
-                            </span>
-                            <span className="font-mono text-[10px] bg-slate-100 text-slate-700 px-1.5 py-0.2 rounded font-bold border border-slate-200">
-                              {p.sku}
-                            </span>
-                            {p.barcode && (
-                              <span className="font-mono text-[10px] bg-slate-50 text-slate-500 px-1.5 py-0.2 rounded border border-slate-200">
-                                {p.barcode}
-                              </span>
-                            )}
-                            {/* Class / Grade Badge */}
-                            {resolvedClass ? (
-                              <span className="text-[10px] bg-emerald-50 text-emerald-800 px-2 py-0.5 rounded-md font-bold border border-emerald-200 flex items-center gap-1 shadow-2xs">
-                                <GraduationCap className="w-3 h-3 text-emerald-600 shrink-0" />
-                                <span>Class: {resolvedClass}</span>
-                              </span>
-                            ) : null}
-                            {/* Series Badge */}
-                            {p.seriesName && (
-                              <span className="text-[10px] bg-blue-50 text-blue-800 px-1.5 py-0.2 rounded font-medium border border-blue-200">
-                                Series: {p.seriesName}
-                              </span>
-                            )}
-                            <span className="text-[10px] bg-indigo-50 text-indigo-700 px-1.5 py-0.2 rounded font-medium border border-indigo-100">
-                              {p.categoryName || 'General'}
-                            </span>
-                            <span className="text-[10px] bg-amber-50 text-amber-800 px-1.5 py-0.2 rounded font-medium border border-amber-100 uppercase">
-                              {p.classification}
-                            </span>
+                          <div className="text-xs sm:text-sm font-medium text-slate-900 truncate">
+                            {p.title}
                           </div>
 
-                          <div className="flex items-center gap-2 text-[11px] text-slate-500 mt-1 flex-wrap">
-                            {p.authorOrPublisher && (
-                              <span className="text-slate-600 font-medium italic">
-                                Publisher / Author: {p.authorOrPublisher}
-                              </span>
-                            )}
-                            {p.authorOrPublisher && <span>•</span>}
+                          <div className="flex items-center gap-x-2 gap-y-0.5 text-[11px] font-normal text-slate-600 mt-0.5 flex-wrap">
+                            {resolvedPublisher && <span>Pub: {resolvedPublisher}</span>}
                             {resolvedClass && (
                               <>
-                                <span className="font-semibold text-emerald-700">
-                                  Grade: {resolvedClass}
-                                </span>
-                                <span>•</span>
+                                {resolvedPublisher && <span>•</span>}
+                                <span>Class: {resolvedClass}</span>
                               </>
                             )}
+                            {p.seriesName && (
+                              <>
+                                {(resolvedPublisher || resolvedClass) && <span>•</span>}
+                                <span>Series: {p.seriesName}</span>
+                              </>
+                            )}
+                            {(resolvedPublisher || resolvedClass || p.seriesName) && <span>•</span>}
                             <span>
-                              Current Stock:{' '}
-                              <strong
-                                className={
-                                  p.currentStock <= p.lowStockThreshold
-                                    ? 'text-amber-600 font-bold'
-                                    : 'text-emerald-700 font-bold'
-                                }
-                              >
-                                {p.currentStock} {p.unit || 'units'}
-                              </strong>
+                              Current Stock: {p.currentStock} {p.unit || 'piece'}
                             </span>
-                            <span>•</span>
-                            <span>
-                              Cost Rate: <strong className="font-mono text-slate-800">{formatCurrency(p.costPrice || 0)}</strong>
-                            </span>
-                            {p.classification === 'book' && p.mrp ? (
+                            {resolvedMrp > 0 && (
                               <>
                                 <span>•</span>
-                                <span>MRP: <strong className="font-mono text-slate-700">{formatCurrency(p.mrp)}</strong></span>
-                                {typeof p.publisherDiscountPercent === 'number' && (
-                                  <>
-                                    <span>•</span>
-                                    <span>Disc: <strong className="text-amber-700 font-bold">{p.publisherDiscountPercent}%</strong></span>
-                                  </>
-                                )}
+                                <span>MRP: {formatCurrency(resolvedMrp)}</span>
                               </>
-                            ) : null}
+                            )}
+                            {typeof p.publisherDiscountPercent === 'number' && (
+                              <>
+                                <span>•</span>
+                                <span>Disc: {p.publisherDiscountPercent}%</span>
+                              </>
+                            )}
                           </div>
                         </div>
 
@@ -1107,48 +1160,25 @@ export const PurchaseFormModal: React.FC<PurchaseFormModalProps> = ({
                     </td>
                   </tr>
                 ) : (
-                  items.map((row, idx) => (
+                  items.map((row, idx) => {
+                    const rowMeta = resolvePurchaseItemDisplayMeta(
+                      row,
+                      row.productId ? productCatalogMap.get(row.productId) : undefined
+                    );
+                    return (
                     <tr key={row.productId || idx} className="hover:bg-slate-50/60 transition">
                       <td className="px-2.5 py-1.5 text-center font-mono text-slate-400">
                         {idx + 1}
                       </td>
                       <td className="px-2.5 py-1.5">
-                        <div className="font-semibold text-slate-900 text-xs truncate max-w-[240px]">
+                        <div className="font-medium text-slate-900 text-xs truncate max-w-[260px]">
                           {row.productName}
                         </div>
-                        <div className="flex items-center gap-1.5 mt-0.5 flex-wrap">
-                          {row.sku && (
-                            <span className="font-mono text-[9px] bg-slate-100 text-slate-600 px-1 py-0.2 rounded border border-slate-200 font-bold">
-                              {row.sku}
-                            </span>
-                          )}
-                          {(row.targetClass || row.className) && (
-                            <span className="text-[9px] bg-emerald-50 text-emerald-800 px-1.5 py-0.2 rounded border border-emerald-200 font-bold flex items-center gap-0.5">
-                              <GraduationCap className="w-2.5 h-2.5 text-emerald-600 shrink-0" />
-                              Class: {row.targetClass || row.className}
-                            </span>
-                          )}
-                          {row.seriesName && (
-                            <span className="text-[9px] bg-blue-50 text-blue-800 px-1 py-0.2 rounded border border-blue-200 font-medium">
-                              Series: {row.seriesName}
-                            </span>
-                          )}
-                          {row.categoryName && (
-                            <span className="text-[9px] bg-indigo-50 text-indigo-700 px-1 py-0.2 rounded border border-indigo-100 font-medium">
-                              {row.categoryName}
-                            </span>
-                          )}
-                          {row.classification && (
-                            <span className="text-[9px] bg-amber-50 text-amber-800 px-1 py-0.2 rounded border border-amber-100 uppercase">
-                              {row.classification}
-                            </span>
-                          )}
-                          {row.authorOrPublisher && (
-                            <span className="text-[9px] text-slate-500 italic">
-                              ({row.authorOrPublisher})
-                            </span>
-                          )}
-                        </div>
+                        {rowMeta.summaryParts.length > 0 && (
+                          <div className="text-[11px] font-normal text-slate-600 mt-0.5 truncate max-w-[300px]">
+                            {rowMeta.summaryParts.join(' • ')}
+                          </div>
+                        )}
                       </td>
                       <td className="px-2 py-1.5">
                         <input
@@ -1256,7 +1286,8 @@ export const PurchaseFormModal: React.FC<PurchaseFormModalProps> = ({
                         </button>
                       </td>
                     </tr>
-                  ))
+                    );
+                  })
                 )}
               </tbody>
             </table>

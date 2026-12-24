@@ -1,6 +1,7 @@
 import {
   collection,
   doc,
+  documentId,
   getDoc,
   getDocs,
   setDoc,
@@ -320,6 +321,40 @@ export const getProductById = async (id: string): Promise<ProductDocument | null
   } catch (error) {
     console.error(`Error fetching product ${id}:`, error);
     return null;
+  }
+};
+
+/**
+ * Fetches exact product documents by ID in bounded chunks of 30 (Firestore 'in' limit).
+ * Read-only lookup used by Purchase Edit/Detail views to enrich historical items with Pub/Series/Class.
+ */
+export const getProductsByIds = async (ids: string[]): Promise<ProductDocument[]> => {
+  if (!db) return [];
+  const uniqueIds = Array.from(new Set(ids.filter((id) => Boolean(id && id.trim()))));
+  if (uniqueIds.length === 0) return [];
+
+  try {
+    const chunks: string[][] = [];
+    for (let i = 0; i < uniqueIds.length; i += 30) {
+      chunks.push(uniqueIds.slice(i, i + 30));
+    }
+
+    const snaps = await Promise.all(
+      chunks.map((chunk) =>
+        getDocs(query(collection(db!, 'products'), where(documentId(), 'in', chunk)))
+      )
+    );
+
+    const results: ProductDocument[] = [];
+    for (const snap of snaps) {
+      for (const d of snap.docs) {
+        results.push({ ...(d.data() as ProductDocument), id: d.id });
+      }
+    }
+    return results;
+  } catch (error) {
+    console.error('Error batch fetching products by IDs:', error);
+    return [];
   }
 };
 

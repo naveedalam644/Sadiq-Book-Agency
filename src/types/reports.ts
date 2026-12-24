@@ -500,6 +500,7 @@ export interface RecordSupplierPaymentInput {
   paymentDate?: string;
   receiptNo?: string;
   notes?: string;
+  paymentSessionId?: string;
 }
 
 // ==============================================================================

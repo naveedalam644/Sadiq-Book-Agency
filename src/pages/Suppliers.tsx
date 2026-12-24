@@ -5,24 +5,23 @@ import {
   Edit,
   Phone,
   Mail,
-  MapPin,
   Trash2,
+  Wallet,
 } from 'lucide-react';
 import { useAuth } from '../hooks/useAuth';
 import { useToast } from '../hooks/useToast';
 import { Button } from '../components/common/Button';
-import { Badge } from '../components/common/Badge';
 import { Table, type Column } from '../components/common/Table';
 import { SearchInput } from '../components/common/SearchInput';
 import { SupplierFormModal } from '../components/suppliers/SupplierFormModal';
 import { SupplierDetailModal } from '../components/suppliers/SupplierDetailModal';
 import { PurchaseDetailModal } from '../components/purchases/PurchaseDetailModal';
+import { SupplierPaymentModal } from '../components/reports/payables/SupplierPaymentModal';
 import type { SupplierDocument, PurchaseDocument } from '../types/database';
 import {
   getSuppliersPaginated,
   createSupplier,
   updateSupplier,
-  toggleSupplierStatus,
   deleteSupplier,
   type SupplierFilters,
 } from '../services/supplierService';
@@ -48,6 +47,7 @@ export const Suppliers: React.FC = () => {
   const [editingSupplier, setEditingSupplier] = useState<SupplierDocument | null>(null);
   const [viewingSupplier, setViewingSupplier] = useState<SupplierDocument | null>(null);
   const [viewingPurchase, setViewingPurchase] = useState<PurchaseDocument | null>(null);
+  const [paymentSupplier, setPaymentSupplier] = useState<SupplierDocument | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
 
   const filtersRef = useRef(filters);
@@ -118,22 +118,6 @@ export const Suppliers: React.FC = () => {
     }
   };
 
-  const handleToggleStatus = async (supplier: SupplierDocument) => {
-    try {
-      const newStatus = !supplier.isActive;
-      await toggleSupplierStatus(
-        supplier.id,
-        newStatus,
-        currentUser?.uid || 'admin',
-        currentUser?.email || 'admin@sadiqbookagency.com'
-      );
-      success(`Supplier "${supplier.companyName}" is now ${newStatus ? 'Active' : 'Inactive'}.`);
-      loadSuppliers(null);
-    } catch (err: any) {
-      toastError(err?.message || 'Failed to update status');
-    }
-  };
-
   const handleDeleteSupplier = async (sup: SupplierDocument) => {
     if (
       !window.confirm(
@@ -193,16 +177,6 @@ export const Suppliers: React.FC = () => {
       ),
     },
     {
-      key: 'address',
-      header: 'Warehouse Location',
-      render: (row) => (
-        <div className="text-xs text-slate-600 truncate max-w-xs flex items-center gap-1">
-          <MapPin className="w-3 h-3 text-slate-400 shrink-0" />
-          <span>{row.address || 'Address unlisted'}</span>
-        </div>
-      ),
-    },
-    {
       key: 'currentBalance',
       header: 'Payable Balance',
       align: 'right',
@@ -213,25 +187,6 @@ export const Suppliers: React.FC = () => {
       ),
     },
     {
-      key: 'isActive',
-      header: 'Status',
-      align: 'center',
-      render: (row) => (
-        <button
-          type="button"
-          onClick={() => handleToggleStatus(row)}
-          title="Click to toggle status"
-          className="focus:outline-none"
-        >
-          {row.isActive ? (
-            <Badge variant="success" size="sm" dot>Active</Badge>
-          ) : (
-            <Badge variant="danger" size="sm">Inactive</Badge>
-          )}
-        </button>
-      ),
-    },
-    {
       key: 'actions',
       header: 'Actions',
       align: 'right',
@@ -239,9 +194,31 @@ export const Suppliers: React.FC = () => {
         <div className="flex items-center justify-end gap-1.5">
           <button
             type="button"
+            onClick={() => setPaymentSupplier(row)}
+            disabled={Number(row.currentBalance || 0) <= 0}
+            aria-label={
+              Number(row.currentBalance || 0) > 0
+                ? `Make Payment to ${row.companyName}`
+                : 'No payable balance due'
+            }
+            className={`p-1.5 rounded-lg transition ${
+              Number(row.currentBalance || 0) > 0
+                ? 'text-slate-400 hover:text-emerald-700 hover:bg-emerald-50 cursor-pointer'
+                : 'text-slate-300 cursor-not-allowed'
+            }`}
+            title={
+              Number(row.currentBalance || 0) > 0
+                ? `Make Payment to ${row.companyName}`
+                : 'No payable balance due'
+            }
+          >
+            <Wallet className="w-4 h-4" />
+          </button>
+          <button
+            type="button"
             onClick={() => setViewingSupplier(row)}
             className="p-1.5 text-slate-400 hover:text-[#071F49] hover:bg-slate-100 rounded-lg transition"
-            title="View Details & Purchase History"
+            title="View Details, Purchase & Payment History"
           >
             <Eye className="w-4 h-4" />
           </button>
@@ -383,8 +360,19 @@ export const Suppliers: React.FC = () => {
           setEditingSupplier(sup);
           setIsFormModalOpen(true);
         }}
+        onMakePayment={(sup) => setPaymentSupplier(sup)}
         onDelete={handleDeleteSupplier}
         onViewPurchase={(pur) => setViewingPurchase(pur)}
+      />
+
+      <SupplierPaymentModal
+        isOpen={Boolean(paymentSupplier)}
+        onClose={() => setPaymentSupplier(null)}
+        supplier={paymentSupplier}
+        onSuccess={() => {
+          success(`Payment recorded for "${paymentSupplier?.companyName}". Payable balance updated.`);
+          loadSuppliers(null);
+        }}
       />
 
       <PurchaseDetailModal

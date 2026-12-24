@@ -1,10 +1,10 @@
 import React, { useState, useEffect } from 'react';
-import { Building2, Phone, Mail, MapPin, Receipt, Calendar, ChevronRight, Trash2 } from 'lucide-react';
+import { Building2, Phone, Mail, MapPin, Receipt, Calendar, ChevronRight, Trash2, Wallet } from 'lucide-react';
 import { Modal } from '../common/Modal';
 import { Badge } from '../common/Badge';
 import { Button } from '../common/Button';
-import type { SupplierDocument, PurchaseDocument } from '../../types/database';
-import { getSupplierPurchases } from '../../services/supplierService';
+import type { SupplierDocument, PurchaseDocument, PaymentDocument } from '../../types/database';
+import { getSupplierPurchases, getSupplierPayments } from '../../services/supplierService';
 import { formatCurrency, formatDate } from '../../utils/formatters';
 import { reconcileSupplierAccountTotals } from '../../utils/purchaseFormHelpers';
 
@@ -14,6 +14,7 @@ export interface SupplierDetailModalProps {
   supplier: SupplierDocument | null;
   onEdit?: (supplier: SupplierDocument) => void;
   onViewPurchase?: (purchase: PurchaseDocument) => void;
+  onMakePayment?: (supplier: SupplierDocument) => void;
   onDelete?: (supplier: SupplierDocument) => void;
 }
 
@@ -23,26 +24,35 @@ export const SupplierDetailModal: React.FC<SupplierDetailModalProps> = ({
   supplier,
   onEdit,
   onViewPurchase,
+  onMakePayment,
   onDelete,
 }) => {
   const [purchases, setPurchases] = useState<PurchaseDocument[]>([]);
+  const [payments, setPayments] = useState<PaymentDocument[]>([]);
   const [loadingPurchases, setLoadingPurchases] = useState(false);
 
   useEffect(() => {
     if (supplier && isOpen) {
       setLoadingPurchases(true);
-      getSupplierPurchases(supplier.id, 500)
-        .then((data) => setPurchases(data))
-        .catch((err) => console.error('Failed to load purchases:', err))
+      Promise.all([
+        getSupplierPurchases(supplier.id, 500),
+        getSupplierPayments(supplier.id, 500),
+      ])
+        .then(([purchaseData, paymentData]) => {
+          setPurchases(purchaseData);
+          setPayments(paymentData);
+        })
+        .catch((err) => console.error('Failed to load supplier history:', err))
         .finally(() => setLoadingPurchases(false));
     } else {
       setPurchases([]);
+      setPayments([]);
     }
   }, [supplier, isOpen]);
 
   if (!supplier) return null;
 
-  const reconciliation = reconcileSupplierAccountTotals(supplier, purchases);
+  const reconciliation = reconcileSupplierAccountTotals(supplier, purchases, payments);
 
   return (
     <Modal
@@ -78,6 +88,20 @@ export const SupplierDetailModal: React.FC<SupplierDetailModalProps> = ({
             <Button variant="outline" size="sm" onClick={onClose}>
               Close
             </Button>
+            {onMakePayment && supplier.currentBalance > 0 && (
+              <Button
+                variant="outline"
+                size="sm"
+                className="border-emerald-300 text-emerald-700 hover:bg-emerald-50"
+                onClick={() => {
+                  onClose();
+                  onMakePayment(supplier);
+                }}
+                leftIcon={<Wallet className="w-3.5 h-3.5" />}
+              >
+                Make Payment
+              </Button>
+            )}
             {onEdit && (
               <Button
                 variant="gold"
@@ -153,8 +177,8 @@ export const SupplierDetailModal: React.FC<SupplierDetailModalProps> = ({
             </h4>
             {purchases.length > 0 ? (
               <span className="text-[11px] text-slate-500 font-medium">
-                Billed: {formatCurrency(reconciliation.totalPurchased)} | Open Bills:{' '}
-                {formatCurrency(reconciliation.openBillsRemainingTotal)}
+                Billed: {formatCurrency(reconciliation.totalPurchased)} | Settled:{' '}
+                {formatCurrency(reconciliation.settlementPaymentsTotal)}
               </span>
             ) : (
               <span className="text-[11px] text-slate-400">Past stock shipments</span>
@@ -197,6 +221,72 @@ export const SupplierDetailModal: React.FC<SupplierDetailModalProps> = ({
                       </span>
                     </div>
                     <ChevronRight className="w-4 h-4 text-slate-400 group-hover:translate-x-0.5 transition" />
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+
+        {/* Supplier Payment Settlement History */}
+        <div>
+          <div className="flex items-center justify-between mb-2.5 flex-wrap gap-2">
+            <h4 className="text-xs font-bold uppercase tracking-wider text-slate-700 flex items-center gap-1.5">
+              <Wallet className="w-4 h-4 text-emerald-700" />
+              Payment & Settlement History ({payments.length})
+            </h4>
+            {payments.length > 0 && (
+              <span className="text-[11px] text-emerald-700 font-semibold">
+                Total Paid: {formatCurrency(reconciliation.settlementPaymentsTotal)}
+              </span>
+            )}
+          </div>
+
+          {loadingPurchases ? (
+            <div className="p-4 text-center text-xs text-slate-400">Loading payment records...</div>
+          ) : payments.length === 0 ? (
+            <div className="p-4 text-center border border-dashed border-slate-200 rounded-xl text-xs text-slate-400">
+              No supplier payments recorded yet.
+            </div>
+          ) : (
+            <div className="border border-slate-200 rounded-xl divide-y divide-slate-100 max-h-56 overflow-y-auto">
+              {payments.map((pay) => (
+                <div
+                  key={pay.id}
+                  className="p-3 hover:bg-slate-50 transition flex items-center justify-between gap-3 text-xs"
+                >
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-2 flex-wrap">
+                      <span className="font-bold font-mono text-[#071F49]">{pay.receiptNo}</span>
+                      <span className="text-slate-400">•</span>
+                      <span className="text-slate-600 capitalize">
+                        {pay.paymentMode.replace('_', ' ')}
+                      </span>
+                      {pay.transactionReference && (
+                        <>
+                          <span className="text-slate-400">•</span>
+                          <span className="text-slate-500 font-mono text-[11px]">
+                            Ref: {pay.transactionReference}
+                          </span>
+                        </>
+                      )}
+                    </div>
+                    <div className="text-[11px] text-slate-400 flex items-center gap-2 mt-0.5 flex-wrap">
+                      <span className="flex items-center gap-1">
+                        <Calendar className="w-3 h-3" />
+                        {formatDate(pay.paymentDate)}
+                      </span>
+                      {pay.notes && (
+                        <span className="text-slate-500 truncate max-w-xs">{pay.notes}</span>
+                      )}
+                    </div>
+                  </div>
+
+                  <div className="text-right shrink-0">
+                    <span className="font-mono font-bold text-emerald-700 block">
+                      -{formatCurrency(pay.amount)}
+                    </span>
+                    <span className="text-[10px] text-slate-400">Paid</span>
                   </div>
                 </div>
               ))}

@@ -184,6 +184,96 @@ export const getSupplierPurchases = async (
   }
 };
 
+/**
+ * Fetches recorded settlement payments made to a specific supplier (newest-first).
+ */
+export const getSupplierPayments = async (
+  supplierId: string,
+  limitCount = 500
+): Promise<PaymentDocument[]> => {
+  if (!db || !supplierId) return [];
+
+  try {
+    const q = query(
+      collection(db, 'payments'),
+      where('referenceId', '==', supplierId),
+      limit(limitCount)
+    );
+    const snap = await getDocs(q);
+
+    const list: PaymentDocument[] = snap.docs
+      .map((d) => ({ ...(d.data() as PaymentDocument), id: d.id }))
+      .filter((p) => p.targetType === 'supplier_payable');
+
+    list.sort((a, b) => {
+      const dateDiff =
+        new Date(b.paymentDate || b.createdAt).getTime() -
+        new Date(a.paymentDate || a.createdAt).getTime();
+      if (dateDiff !== 0) return dateDiff;
+      const createdDiff =
+        new Date(b.createdAt || b.paymentDate).getTime() -
+        new Date(a.createdAt || a.paymentDate).getTime();
+      if (createdDiff !== 0) return createdDiff;
+      return b.id.localeCompare(a.id);
+    });
+
+    return list;
+  } catch (err) {
+    console.error('Error fetching supplier payments:', err);
+    return [];
+  }
+};
+
+export const validateAndComputeSupplierPayment = (
+  previousBalance: number,
+  rawAmount: number
+): {
+  isValid: boolean;
+  error?: string;
+  paymentAmount: number;
+  remainingBalance: number;
+} => {
+  const prevBal = Math.round((Number(previousBalance) || 0) * 100) / 100;
+  const paymentAmount = Math.round((Number(rawAmount) || 0) * 100) / 100;
+
+  if (!isFinite(paymentAmount) || isNaN(paymentAmount) || paymentAmount <= 0) {
+    return {
+      isValid: false,
+      error: 'Payment amount must be a positive number greater than zero.',
+      paymentAmount: 0,
+      remainingBalance: prevBal,
+    };
+  }
+
+  if (prevBal <= 0) {
+    return {
+      isValid: false,
+      error: 'This supplier has no outstanding payable balance to settle.',
+      paymentAmount,
+      remainingBalance: prevBal,
+    };
+  }
+
+  if (paymentAmount - prevBal > 0.005) {
+    return {
+      isValid: false,
+      error: `Payment amount (PKR ${paymentAmount.toLocaleString()}) cannot exceed current payable balance (PKR ${prevBal.toLocaleString()}).`,
+      paymentAmount,
+      remainingBalance: prevBal,
+    };
+  }
+
+  const remainingBalance = Math.max(
+    0,
+    Math.round((prevBal - paymentAmount) * 100) / 100
+  );
+  return {
+    isValid: true,
+    paymentAmount,
+    remainingBalance,
+  };
+};
+
 export interface CreateSupplierInput {
   companyName: string;
   contactPerson: string;
@@ -344,17 +434,21 @@ export const recordSupplierPaymentTransaction = async (
   newBalance: number;
   receiptNo: string;
   paymentId: string;
+  wasDuplicateReplay?: boolean;
 }> => {
   if (!db) throw new Error('Firestore not initialized');
   if (!input.supplierId) throw new Error('Supplier ID is required');
 
-  const paymentAmount = Number(input.amount);
+  const paymentAmount = Math.round((Number(input.amount) || 0) * 100) / 100;
   if (isNaN(paymentAmount) || paymentAmount <= 0) {
     throw new Error('Payment amount must be a positive number');
   }
 
+  const cleanSessionId = input.paymentSessionId?.trim().replace(/[^a-zA-Z0-9_-]/g, '');
   const supplierRef = doc(db, 'suppliers', input.supplierId);
-  const paymentRef = doc(collection(db, 'payments'));
+  const paymentRef = cleanSessionId
+    ? doc(db, 'payments', cleanSessionId)
+    : doc(collection(db, 'payments'));
   const now = new Date().toISOString();
   const paymentDate = input.paymentDate || getBusinessTodayYMD();
 
@@ -363,10 +457,16 @@ export const recordSupplierPaymentTransaction = async (
     `SUP-PAY-${new Date().getFullYear()}-${Math.floor(1000 + Math.random() * 9000)}`;
 
   let finalBalance = 0;
+  let finalReceiptNo = receiptNo;
   let supplierName = 'Supplier';
+  let wasDuplicateReplay = false;
 
   await runTransaction(db, async (transaction) => {
-    const supplierSnap = await transaction.get(supplierRef);
+    const [existingPaySnap, supplierSnap] = await Promise.all([
+      cleanSessionId ? transaction.get(paymentRef) : Promise.resolve(null),
+      transaction.get(supplierRef),
+    ]);
+
     if (!supplierSnap.exists()) {
       throw new Error(`Supplier with ID ${input.supplierId} not found.`);
     }
@@ -375,22 +475,36 @@ export const recordSupplierPaymentTransaction = async (
     supplierName = supplierData.companyName;
     const previousBalance = Number(supplierData.currentBalance) || 0;
 
+    if (existingPaySnap && existingPaySnap.exists()) {
+      const existingPay = existingPaySnap.data() as PaymentDocument;
+      finalBalance = previousBalance;
+      finalReceiptNo = existingPay.receiptNo;
+      wasDuplicateReplay = true;
+      return;
+    }
+
+    const check = validateAndComputeSupplierPayment(previousBalance, paymentAmount);
+    if (!check.isValid) {
+      throw new Error(check.error || 'Invalid payment amount.');
+    }
+
     // Supplier settlement payment decreases the debt owed to supplier
-    finalBalance = Math.round((previousBalance - paymentAmount) * 100) / 100;
+    finalBalance = check.remainingBalance;
 
     // 1. Transaction Write: Decrement supplier payable balance
     transaction.update(supplierRef, {
       currentBalance: finalBalance,
+      updatedAt: now,
     });
 
     // 2. Transaction Write: Append-only payment document
     const paymentDoc: PaymentDocument = {
       id: paymentRef.id,
-      receiptNo,
+      receiptNo: finalReceiptNo,
       targetType: 'supplier_payable',
       referenceId: input.supplierId,
       partyName: supplierName,
-      amount: paymentAmount,
+      amount: check.paymentAmount,
       paymentMode: input.paymentMode,
       transactionReference: input.transactionReference?.trim() || '',
       receivedByUserId: userId,
@@ -401,6 +515,15 @@ export const recordSupplierPaymentTransaction = async (
     transaction.set(paymentRef, paymentDoc);
   });
 
+  if (wasDuplicateReplay) {
+    return {
+      newBalance: finalBalance,
+      receiptNo: finalReceiptNo,
+      paymentId: paymentRef.id,
+      wasDuplicateReplay: true,
+    };
+  }
+
   invalidateSuppliersCache();
 
   try {
@@ -410,10 +533,17 @@ export const recordSupplierPaymentTransaction = async (
     // Graceful fallback for non-browser or test runner environments
   }
 
+  try {
+    const { invalidateClosingCache } = await import('./dailyCashClosingService');
+    invalidateClosingCache();
+  } catch {
+    // Graceful fallback
+  }
+
   await logAuditEvent(
     'SUPPLIER_PAYMENT',
     'suppliers',
-    `Recorded payment of PKR ${paymentAmount} to ${supplierName} (Receipt: ${receiptNo}, Mode: ${input.paymentMode})`,
+    `Recorded payment of PKR ${paymentAmount} to ${supplierName} (Receipt: ${finalReceiptNo}, Mode: ${input.paymentMode})`,
     input.supplierId,
     userId,
     userEmail
@@ -421,8 +551,9 @@ export const recordSupplierPaymentTransaction = async (
 
   return {
     newBalance: finalBalance,
-    receiptNo,
+    receiptNo: finalReceiptNo,
     paymentId: paymentRef.id,
+    wasDuplicateReplay: false,
   };
 };
 
