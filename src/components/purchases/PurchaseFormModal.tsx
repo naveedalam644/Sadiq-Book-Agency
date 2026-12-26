@@ -189,6 +189,7 @@ export const PurchaseFormModal: React.FC<PurchaseFormModalProps> = ({
     seriesFilter,
     classFilter,
     seriesCount: seriesList.length,
+    searchTerm,
   });
 
   // Auto-dismiss feedback message after 3 seconds
@@ -381,8 +382,9 @@ export const PurchaseFormModal: React.FC<PurchaseFormModalProps> = ({
     }
 
     const filtered = availableProducts.filter((p) => {
+      if (p.isActive === false) return false;
       if (intakeMode === 'books') {
-        // Books Flow: Must be a book, and match Publisher > Series > Class
+        // Books Flow: Must be a book, and match Publisher > Series > Class (Series & Class optional)
         const isBook = p.classification === 'book' || !p.classification;
         if (!isBook && !searchTerm.trim()) return false;
         return matchesProductSearch(
@@ -820,8 +822,8 @@ export const PurchaseFormModal: React.FC<PurchaseFormModalProps> = ({
                       {publisherFilter === 'all'
                         ? 'Select Publisher first'
                         : seriesList.length === 0
-                        ? 'No Series (Select Class)'
-                        : 'Select Series...'}
+                        ? 'All Series (None configured)'
+                        : 'All Series'}
                     </option>
                     {seriesList.map((ser) => (
                       <option key={ser.id} value={ser.id}>
@@ -840,15 +842,13 @@ export const PurchaseFormModal: React.FC<PurchaseFormModalProps> = ({
                   <select
                     value={classFilter}
                     onChange={(e) => setClassFilter(e.target.value)}
-                    disabled={publisherFilter === 'all' || (seriesList.length > 0 && seriesFilter === 'all')}
+                    disabled={publisherFilter === 'all'}
                     className="w-full text-xs bg-white border border-slate-300 rounded-lg py-1 px-2 text-slate-800 focus:outline-none focus:border-[#071F49] disabled:bg-slate-100 disabled:text-slate-400"
                   >
                     <option value="all">
                       {publisherFilter === 'all'
                         ? 'Select Publisher first'
-                        : seriesList.length > 0 && seriesFilter === 'all'
-                        ? 'Select Series first'
-                        : 'Select Class...'}
+                        : 'All Classes'}
                     </option>
                     {availableClassesForSelection.map((cls) => (
                       <option key={cls} value={cls}>
@@ -971,7 +971,7 @@ export const PurchaseFormModal: React.FC<PurchaseFormModalProps> = ({
                 {matchingProducts.length === 0 ? (
                   <div className="py-8 text-center text-xs text-slate-400">
                     {intakeMode === 'books' && !isBooksHierarchyComplete
-                      ? 'Please select Publisher → Series → Class above to display matching books.'
+                      ? 'Select a Publisher (optionally narrow by Series / Class) or type a search term above to display matching books.'
                       : 'No products match the selected filter and search criteria.'}
                   </div>
                 ) : (

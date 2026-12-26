@@ -579,6 +579,7 @@ export interface ProductFilterCriteria {
   status?: 'all' | 'active' | 'inactive';
   stockStatus?: 'all' | 'in_stock' | 'low_stock' | 'out_of_stock';
   publisherId?: string | 'all';
+  publisherName?: string;
   seriesId?: string | 'all';
   seriesName?: string;
   targetClass?: string | 'all';
@@ -630,7 +631,7 @@ export const matchesProductFilters = (
   if (
     filters.publisherId &&
     filters.publisherId !== 'all' &&
-    !matchesPublisherHierarchy(product, filters.publisherId)
+    !matchesPublisherHierarchy(product, filters.publisherId, filters.publisherName)
   ) {
     return false;
   }
@@ -1162,9 +1163,9 @@ export const reconcileSupplierAccountTotals = (
 
 /**
  * Determines whether Inventory should fetch & display products automatically:
- * - True whenever Search has a term, OR whenever the user selects a Class under a Publisher
- *   (Publisher -> Series -> Class, or Publisher [no series / any series] -> Class).
- * - False on initial load before search or Class selection.
+ * - True whenever Search has a term, OR whenever the user selects Publisher (Case 1),
+ *   Publisher + Series (Case 2), Publisher + Series + Class (Case 3), or standalone Class.
+ * - False on initial load when all hierarchy filters are 'all' and search is empty.
  */
 export const shouldDisplayInventoryProducts = (
   filters: Pick<ProductFilterCriteria, 'publisherId' | 'seriesId' | 'targetClass' | 'searchTerm'>
@@ -1173,8 +1174,9 @@ export const shouldDisplayInventoryProducts = (
   if (isSearching) return true;
 
   const hasPublisher = Boolean(filters.publisherId && filters.publisherId !== 'all');
+  const hasSeries = Boolean(filters.seriesId && filters.seriesId !== 'all');
   const hasClass = Boolean(filters.targetClass && filters.targetClass !== 'all');
-  return hasPublisher && hasClass;
+  return hasPublisher || hasSeries || hasClass;
 };
 
 /**
@@ -1221,24 +1223,25 @@ export const getRelevantClassesForInventoryScope = (params: {
 };
 
 /**
- * In Purchase Intake (Books mode), keeps the product list empty until the user selects
- * Publisher -> Series -> Class (or Publisher -> Class when that Publisher has zero Series).
+ * In Purchase Intake (Books mode), keeps the product list empty initially when no
+ * Publisher / Series / Class filter or search term is active, and shows matching
+ * products as soon as Publisher (Case 1), Publisher + Series (Case 2),
+ * Publisher + Series + Class (Case 3), or Search (Case 4) is entered.
  */
 export const shouldDisplayPurchaseModalBooks = (params: {
   publisherFilter: string;
   seriesFilter: string;
   classFilter: string;
-  seriesCount: number;
+  seriesCount?: number;
+  searchTerm?: string;
 }): boolean => {
+  const hasSearch = Boolean(params.searchTerm && params.searchTerm.trim().length > 0);
+  if (hasSearch) return true;
+
   const hasPub = Boolean(params.publisherFilter && params.publisherFilter !== 'all');
-  if (!hasPub) return false;
-
   const hasSer = Boolean(params.seriesFilter && params.seriesFilter !== 'all');
-  const publisherHasNoSeries = params.seriesCount === 0;
-  if (!hasSer && !publisherHasNoSeries) return false;
-
   const hasCls = Boolean(params.classFilter && params.classFilter !== 'all');
-  return hasCls;
+  return hasPub || hasSer || hasCls;
 };
 
 export interface PurchaseItemDisplayMeta {

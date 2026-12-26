@@ -53,14 +53,20 @@ const catalog: ProductDocument[] = [
 
 const STANDARD = ['Play Group', 'Nursery', 'KG', 'Class 1', 'Class 2', 'Class 5', 'Class 10'];
 
-// 1. Initial state (neither search nor Class selected): keeps list hidden initially
+// 1. Initial blank state keeps list hidden initially, while Case 1 (Publisher only) and Case 2 (Publisher + Series) show products immediately
 assert.equal(
   shouldDisplayInventoryProducts({ publisherId: 'all', seriesId: 'all', targetClass: 'all', searchTerm: '' }),
   false
 );
 assert.equal(
+  shouldDisplayInventoryProducts({ publisherId: 'pub_as', seriesId: 'all', targetClass: 'all', searchTerm: '' }),
+  true,
+  'Case 1: Only Publisher selected must display publisher products without requiring Series or Class'
+);
+assert.equal(
   shouldDisplayInventoryProducts({ publisherId: 'pub_as', seriesId: 'ser_shine', targetClass: 'all', searchTerm: '' }),
-  false
+  true,
+  'Case 2: Publisher + Series selected must display products across all classes without requiring Class'
 );
 
 // 2. Series -> Relevant Classes extraction

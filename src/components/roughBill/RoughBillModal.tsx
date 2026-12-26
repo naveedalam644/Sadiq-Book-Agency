@@ -30,6 +30,7 @@ import { getPriceListProducts } from '../../services/priceListService';
 import { getActivePublishers } from '../../services/publisherService';
 import { getActiveSeriesByPublisher } from '../../services/seriesService';
 import { buildCompactBookMetadataValues } from '../../utils/posImprovementsHelpers';
+import { sortProductsByClassSequence } from '../../utils/purchaseFormHelpers';
 import {
   NO_CLASS_OPTION_VALUE,
   filterRoughBillBooksBySeries,
@@ -212,6 +213,7 @@ export const RoughBillModal: React.FC<RoughBillModalProps> = ({
   }, [loadFilteredProducts]);
 
   // Exact Cascading Filters for Books: Publisher -> Series -> Class -> Books List
+  // Series and Class are optional refinements (Case 1: Publisher only, Case 2: Publisher + Series, Case 3: Publisher + Series + Class)
   const selectedPublisherObj = useMemo(
     () => publishersList.find((p) => p.id === selectedPublisherId),
     [publishersList, selectedPublisherId]
@@ -222,25 +224,24 @@ export const RoughBillModal: React.FC<RoughBillModalProps> = ({
     [seriesList, selectedSeriesId]
   );
 
-  const requireSeriesSelection = !isLoadingSeries && seriesList.length > 0;
-
   const seriesFilteredBooks = useMemo(
     () =>
-      filterRoughBillBooksBySeries({
-        books: availableProducts,
-        publisherId: selectedPublisherId,
-        publisherName: selectedPublisherObj?.name,
-        seriesId: selectedSeriesId,
-        seriesName: selectedSeriesObj?.name,
-        requireSeriesSelection,
-      }),
+      sortProductsByClassSequence(
+        filterRoughBillBooksBySeries({
+          books: availableProducts,
+          publisherId: selectedPublisherId,
+          publisherName: selectedPublisherObj?.name,
+          seriesId: selectedSeriesId,
+          seriesName: selectedSeriesObj?.name,
+          requireSeriesSelection: false,
+        })
+      ),
     [
       availableProducts,
       selectedPublisherId,
       selectedPublisherObj?.name,
       selectedSeriesId,
       selectedSeriesObj?.name,
-      requireSeriesSelection,
     ]
   );
 
@@ -250,7 +251,10 @@ export const RoughBillModal: React.FC<RoughBillModalProps> = ({
   );
 
   const classFilteredBooks = useMemo(
-    () => filterRoughBillBooksByClass(seriesFilteredBooks, selectedClass),
+    () =>
+      selectedClass
+        ? filterRoughBillBooksByClass(seriesFilteredBooks, selectedClass)
+        : seriesFilteredBooks,
     [seriesFilteredBooks, selectedClass]
   );
 
@@ -296,11 +300,7 @@ export const RoughBillModal: React.FC<RoughBillModalProps> = ({
         searchTerm: inlineBookSearch,
       });
     }
-    const basePool = selectedClass
-      ? classFilteredBooks
-      : selectedSeriesId || !requireSeriesSelection
-      ? seriesFilteredBooks
-      : availableProducts;
+    const basePool = selectedClass ? classFilteredBooks : seriesFilteredBooks;
 
     return filterRoughBillProductsBySearchAndHierarchy({
       products: basePool,
@@ -318,10 +318,8 @@ export const RoughBillModal: React.FC<RoughBillModalProps> = ({
     selectedPublisherObj?.name,
     selectedSeriesId,
     selectedSeriesObj?.name,
-    requireSeriesSelection,
     selectedClass,
     seriesFilteredBooks,
-    availableProducts,
     inlineRemoteResults,
   ]);
 
@@ -896,8 +894,8 @@ export const RoughBillModal: React.FC<RoughBillModalProps> = ({
                         : isLoadingSeries
                         ? 'Loading series...'
                         : seriesList.length === 0
-                        ? 'No series configured'
-                        : '-- Select Series --'}
+                        ? 'All Series (None configured)'
+                        : 'All Series'}
                     </option>
                     {seriesList.map((ser) => (
                       <option key={ser.id} value={ser.id}>
@@ -916,8 +914,7 @@ export const RoughBillModal: React.FC<RoughBillModalProps> = ({
                     disabled={
                       !selectedPublisherId ||
                       isLoadingSeries ||
-                      isLoadingProducts ||
-                      (requireSeriesSelection && !selectedSeriesId)
+                      isLoadingProducts
                     }
                     value={selectedClass}
                     onChange={(e) => {
@@ -931,11 +928,9 @@ export const RoughBillModal: React.FC<RoughBillModalProps> = ({
                         ? 'First select a publisher'
                         : isLoadingSeries || isLoadingProducts
                         ? 'Loading classes...'
-                        : requireSeriesSelection && !selectedSeriesId
-                        ? 'First select a series'
                         : availableClassOptions.length === 0
-                        ? 'No classes found for this series'
-                        : `-- Select Class (${availableClassOptions.length}) --`}
+                        ? 'All Classes'
+                        : `All Classes (${availableClassOptions.length})`}
                     </option>
                     {availableClassOptions.map((clsOpt) => (
                       <option key={clsOpt.value} value={clsOpt.value}>
@@ -993,28 +988,21 @@ export const RoughBillModal: React.FC<RoughBillModalProps> = ({
                 </div>
               ) : !selectedPublisherId ? (
                 <div className="text-[11px] text-slate-500 px-1">
-                  Select Publisher → Series → Class above, or type in the search box to find any book.
+                  Select a Publisher (optionally narrow by Series / Class) or type in the search box to find any book.
                 </div>
               ) : isLoadingSeries || isLoadingProducts ? (
                 <div className="text-[11px] text-slate-500 px-1 py-2">
                   Loading books from stock...
-                </div>
-              ) : requireSeriesSelection && !selectedSeriesId ? (
-                <div className="text-[11px] text-slate-500 px-1">
-                  Select a Series to view available Classes, or search above within {selectedPublisherObj?.name}.
-                </div>
-              ) : !selectedClass ? (
-                <div className="text-[11px] text-slate-500 px-1">
-                  Select a Class to display matching books ({seriesFilteredBooks.length} in series), or search above.
                 </div>
               ) : (
                 <div className="border border-slate-200 rounded-xl bg-white overflow-hidden">
                   <div className="px-3 py-1 bg-slate-100/80 border-b border-slate-200 flex items-center justify-between gap-2 text-[11px] text-slate-600">
                     <span className="truncate">
                       {selectedPublisherObj?.name || 'Publisher'}
-                      {selectedSeriesObj?.name ? ` • ${selectedSeriesObj.name}` : ''}
-                      {' • '}
-                      {selectedClass === NO_CLASS_OPTION_VALUE ? 'General / No Class' : selectedClass}
+                      {selectedSeriesObj?.name ? ` • ${selectedSeriesObj.name}` : ' • All Series'}
+                      {selectedClass
+                        ? ` • ${selectedClass === NO_CLASS_OPTION_VALUE ? 'General / No Class' : selectedClass}`
+                        : ' • All Classes'}
                     </span>
                     <span className="shrink-0">
                       {classFilteredBooks.length} {classFilteredBooks.length === 1 ? 'book' : 'books'}
@@ -1023,7 +1011,7 @@ export const RoughBillModal: React.FC<RoughBillModalProps> = ({
 
                   {classFilteredBooks.length === 0 ? (
                     <div className="p-3 text-center text-xs text-slate-500">
-                      No books found matching this Publisher, Series, and Class.
+                      No books found matching this Publisher / Series / Class filter.
                     </div>
                   ) : (
                     <div className="max-h-56 overflow-y-auto divide-y divide-slate-100">

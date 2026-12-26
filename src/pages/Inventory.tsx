@@ -235,9 +235,6 @@ export const Inventory: React.FC = () => {
   const hasSeries = Boolean(productFilters.seriesId && productFilters.seriesId !== 'all');
   const hasClass = Boolean(productFilters.targetClass && productFilters.targetClass !== 'all');
 
-  const publisherHasNoSeries = hasPublisher && seriesList.length === 0;
-  const isHierarchyComplete = (hasPublisher && hasSeries && hasClass) || (publisherHasNoSeries && hasClass);
-
   const isSearching = Boolean(productFilters.searchTerm && productFilters.searchTerm.trim().length > 0);
   const shouldShowProducts = shouldDisplayInventoryProducts(productFilters);
 
@@ -785,8 +782,8 @@ export const Inventory: React.FC = () => {
                     {!hasPublisher
                       ? 'Select Publisher first'
                       : seriesList.length === 0
-                      ? 'No Series (Select Class next)'
-                      : 'Select Series...'}
+                      ? 'All Series (None configured)'
+                      : 'All Series'}
                   </option>
                   {seriesList.map((s) => (
                     <option key={s.id} value={s.id}>
@@ -825,7 +822,7 @@ export const Inventory: React.FC = () => {
                     }));
                   }}
                 >
-                  <option value="all">Select Class...</option>
+                  <option value="all">{!hasPublisher ? 'Select Publisher first' : 'All Classes'}</option>
                   {availableClassesForSelection.map((cls) => (
                     <option key={cls} value={cls}>
                       {cls}
@@ -896,23 +893,29 @@ export const Inventory: React.FC = () => {
           {/* Product Listing & Search Results Area */}
           <>
             {/* Active Filter Indicators */}
-            {(isHierarchyComplete || (hasPublisher && hasClass)) && (
+            {(hasPublisher || hasSeries || hasClass) && (
               <div className="p-3 bg-blue-50 border border-blue-200 rounded-xl flex items-center justify-between flex-wrap gap-2 text-xs">
                 <div className="flex items-center gap-2 text-[#071F49] font-medium flex-wrap">
                   <span className="font-bold">Active Hierarchy Filter:</span>
-                  <span className="bg-white px-2 py-0.5 rounded border border-blue-300 font-bold">
-                    {selectedPublisherName}
-                  </span>
-                  <span>&rarr;</span>
+                  {hasPublisher && (
+                    <span className="bg-white px-2 py-0.5 rounded border border-blue-300 font-bold">
+                      {selectedPublisherName}
+                    </span>
+                  )}
+                  {hasPublisher && <span>&rarr;</span>}
                   <span className="bg-white px-2 py-0.5 rounded border border-blue-300 font-bold">
                     {hasSeries ? selectedSeriesName : 'All Series'}
                   </span>
                   <span>&rarr;</span>
-                  <span className="bg-[#071F49] text-[#F5B51B] px-2 py-0.5 rounded font-black">
-                    {productFilters.targetClass}
+                  <span
+                    className={`px-2 py-0.5 rounded font-black ${
+                      hasClass ? 'bg-[#071F49] text-[#F5B51B]' : 'bg-white border border-blue-300 text-[#071F49]'
+                    }`}
+                  >
+                    {hasClass ? productFilters.targetClass : 'All Classes'}
                   </span>
                   <span className="text-slate-600 font-mono font-semibold">
-                    ({products.length} books)
+                    ({products.length} {products.length === 1 ? 'item' : 'items'})
                   </span>
                 </div>
                 <div className="flex items-center gap-2">
@@ -936,7 +939,7 @@ export const Inventory: React.FC = () => {
               emptyMessage={
                 shouldShowProducts
                   ? "No products match your selected filters or search. Click 'Add New Product' to register inventory."
-                  : 'Select Publisher → Series → Class or enter a product name, SKU, or barcode in the search box above to view products.'
+                  : 'Select a Publisher (optionally narrow by Series / Class) or enter a product name, SKU, or barcode in the search box above to view products.'
               }
             />
 

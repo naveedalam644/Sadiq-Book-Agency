@@ -9,7 +9,7 @@ import { getActivePublishers } from '../../services/publisherService';
 import { getActiveSeriesByPublisher } from '../../services/seriesService';
 import { STANDARD_CLASSES } from '../../services/syllabusService';
 import { formatCurrency } from '../../utils/formatters';
-import { matchesClassHierarchy } from '../../utils/purchaseFormHelpers';
+import { matchesClassHierarchy, sortProductsByClassSequence } from '../../utils/purchaseFormHelpers';
 
 export interface AddBookToSetModalProps {
   isOpen: boolean;
@@ -42,13 +42,17 @@ export const AddBookToSetModal: React.FC<AddBookToSetModalProps> = ({
 
   // Search and filter catalog products
   const handleSearchProducts = useCallback(
-    async (term: string, pubId: string, serId: string, cls: string) => {
+    async (term: string, pubId: string, serId: string, cls: string, serName?: string, pubName?: string) => {
       setIsSearching(true);
       try {
+        const hasAnyFilter =
+          pubId !== 'all' || serId !== 'all' || cls !== 'all' || term.trim().length > 0;
         const items = await getPriceListProducts({
           searchTerm: term,
           publisherId: pubId !== 'all' ? pubId : undefined,
+          publisherName: pubName,
           seriesId: serId !== 'all' ? serId : undefined,
+          seriesName: serName,
           onlyActive: true,
         });
 
@@ -57,8 +61,9 @@ export const AddBookToSetModal: React.FC<AddBookToSetModalProps> = ({
           filtered = filtered.filter((p) => matchesClassHierarchy(p, cls));
         }
 
-        // Limit to top 30 matches for fast selection
-        setProducts(filtered.slice(0, 30));
+        const sorted = sortProductsByClassSequence(filtered);
+        // Show all matching items when filtered/searched; cap unfiltered initial preview for responsiveness
+        setProducts(hasAnyFilter ? sorted : sorted.slice(0, 30));
       } catch (err: any) {
         console.error('Failed to search products:', err);
       } finally {
@@ -107,25 +112,32 @@ export const AddBookToSetModal: React.FC<AddBookToSetModalProps> = ({
     } else {
       setSeriesList([]);
     }
-    handleSearchProducts(searchTerm, pubId, 'all', selectedClass);
+    const pubName = publishersList.find((p) => p.id === pubId)?.name;
+    handleSearchProducts(searchTerm, pubId, 'all', selectedClass, undefined, pubName);
   };
 
   // Series filter change handler
   const handleSeriesChange = (serId: string) => {
     setSelectedSeries(serId);
-    handleSearchProducts(searchTerm, selectedPublisher, serId, selectedClass);
+    const pubName = publishersList.find((p) => p.id === selectedPublisher)?.name;
+    const serName = seriesList.find((s) => s.id === serId)?.name;
+    handleSearchProducts(searchTerm, selectedPublisher, serId, selectedClass, serName, pubName);
   };
 
   // Class filter change handler
   const handleClassChange = (cls: string) => {
     setSelectedClass(cls);
-    handleSearchProducts(searchTerm, selectedPublisher, selectedSeries, cls);
+    const pubName = publishersList.find((p) => p.id === selectedPublisher)?.name;
+    const serName = seriesList.find((s) => s.id === selectedSeries)?.name;
+    handleSearchProducts(searchTerm, selectedPublisher, selectedSeries, cls, serName, pubName);
   };
 
   // Search input handler
   const handleSearchChange = (term: string) => {
     setSearchTerm(term);
-    handleSearchProducts(term, selectedPublisher, selectedSeries, selectedClass);
+    const pubName = publishersList.find((p) => p.id === selectedPublisher)?.name;
+    const serName = seriesList.find((s) => s.id === selectedSeries)?.name;
+    handleSearchProducts(term, selectedPublisher, selectedSeries, selectedClass, serName, pubName);
   };
 
   const handleSubmit = (e: React.FormEvent) => {

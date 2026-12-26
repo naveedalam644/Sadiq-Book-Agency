@@ -14,10 +14,17 @@ import type {
 } from '../types/database';
 import { logAuditEvent } from './auditService';
 import { updateInventorySummaryDeltas } from './summaryService';
+import {
+  matchesPublisherHierarchy,
+  matchesSeriesHierarchy,
+  matchesSearchTokens,
+} from '../utils/purchaseFormHelpers';
 
 export interface PriceListFilters {
   publisherId?: string;
+  publisherName?: string;
   seriesId?: string;
+  seriesName?: string;
   classification?: ItemClassification | 'all';
   categoryId?: string;
   searchTerm?: string;
@@ -56,18 +63,23 @@ export const getPriceListProducts = async (
 
   try {
     const productsRef = collection(db, 'products');
+    const hasPublisher = Boolean(filters.publisherId && filters.publisherId !== 'all');
     const constraints: any[] = [];
 
-    if (filters.onlyActive !== false) {
-      constraints.push(where('isActive', '==', true));
-    }
-
-    if (filters.classification && filters.classification !== 'all') {
-      constraints.push(where('classification', '==', filters.classification));
-    }
-
-    if (filters.categoryId && filters.categoryId !== 'all') {
-      constraints.push(where('categoryId', '==', filters.categoryId));
+    // When a Publisher is selected, query directly by indexed publisherId to avoid
+    // scanning the entire products collection and avoid needing composite indexes.
+    if (hasPublisher) {
+      constraints.push(where('publisherId', '==', filters.publisherId));
+    } else {
+      if (filters.onlyActive !== false) {
+        constraints.push(where('isActive', '==', true));
+      }
+      if (filters.classification && filters.classification !== 'all') {
+        constraints.push(where('classification', '==', filters.classification));
+      }
+      if (filters.categoryId && filters.categoryId !== 'all') {
+        constraints.push(where('categoryId', '==', filters.categoryId));
+      }
     }
 
     const q = constraints.length > 0 ? query(productsRef, ...constraints) : query(productsRef);
@@ -78,30 +90,37 @@ export const getPriceListProducts = async (
       id: docSnap.id,
     }));
 
-    // In-memory filter for publisher
-    if (filters.publisherId && filters.publisherId !== 'all') {
-      products = products.filter(
-        (p) => p.publisherId === filters.publisherId || p.publisherName === filters.publisherId
+    if (hasPublisher) {
+      if (filters.onlyActive !== false) {
+        products = products.filter((p) => p.isActive === true);
+      }
+      if (filters.classification && filters.classification !== 'all') {
+        products = products.filter((p) => p.classification === filters.classification);
+      }
+      if (filters.categoryId && filters.categoryId !== 'all') {
+        products = products.filter((p) => p.categoryId === filters.categoryId);
+      }
+      products = products.filter((p) =>
+        matchesPublisherHierarchy(p, filters.publisherId, filters.publisherName)
       );
     }
 
-    // In-memory filter for series
+    // In-memory filter for exact Series identity
     if (filters.seriesId && filters.seriesId !== 'all') {
-      products = products.filter((p) => p.seriesId === filters.seriesId);
+      products = products.filter((p) =>
+        matchesSeriesHierarchy(p, filters.seriesId, filters.seriesName)
+      );
     }
 
-    // In-memory search filter
+    // In-memory search filter (supports multi-token product, SKU, publisher, series, class, & notebook specs)
     if (filters.searchTerm && filters.searchTerm.trim()) {
       const term = filters.searchTerm.trim().toLowerCase();
       products = products.filter((p) => {
-        const titleMatch = (p.title || '').toLowerCase().includes(term);
-        const skuMatch = (p.sku || '').toLowerCase().includes(term);
-        const seriesMatch = (p.seriesName || '').toLowerCase().includes(term);
-        const pubMatch = (p.publisherName || '').toLowerCase().includes(term);
+        if (matchesSearchTokens(p, filters.searchTerm!)) return true;
         const specMatch = `${p.notebookSize || ''} ${p.notebookSheets || ''} ${p.notebookGrammage || ''}`
           .toLowerCase()
           .includes(term);
-        return titleMatch || skuMatch || seriesMatch || pubMatch || specMatch;
+        return specMatch;
       });
     }
 

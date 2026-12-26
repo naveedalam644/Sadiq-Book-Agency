@@ -14,6 +14,7 @@ import {
   type SetCustomerDiscountInput,
 } from '../../services/discountService';
 import { getProductsPaginated } from '../../services/productService';
+import { matchesSearchTokens } from '../../utils/purchaseFormHelpers';
 import { formatCurrency } from '../../utils/formatters';
 
 export interface ProductDiscountModalProps {
@@ -120,14 +121,7 @@ export const ProductDiscountModal: React.FC<ProductDiscountModalProps> = ({
   // In-memory filtered products
   const filteredProducts = useMemo(() => {
     if (!searchTerm.trim()) return availableProducts.slice(0, 10);
-    const q = searchTerm.trim().toLowerCase();
-    return availableProducts.filter(
-      (p) =>
-        p.title.toLowerCase().includes(q) ||
-        p.sku.toLowerCase().includes(q) ||
-        (p.barcode && p.barcode.toLowerCase().includes(q)) ||
-        (p.authorOrPublisher && p.authorOrPublisher.toLowerCase().includes(q))
-    );
+    return availableProducts.filter((p) => matchesSearchTokens(p, searchTerm));
   }, [availableProducts, searchTerm]);
 
   // Live price & profit calculations

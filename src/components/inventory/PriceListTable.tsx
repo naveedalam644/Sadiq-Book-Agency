@@ -89,14 +89,29 @@ export const PriceListTable: React.FC<PriceListTableProps> = ({
     }
   }, [selectedPublisherId]);
 
+  const publishersRef = React.useRef<PublisherDocument[]>([]);
+  publishersRef.current = publishers;
+  const seriesListRef = React.useRef<SeriesDocument[]>([]);
+  seriesListRef.current = seriesList;
+
   // Load Products
   const loadProducts = useCallback(async () => {
     setIsLoading(true);
     try {
+      const selectedPubName =
+        selectedPublisherId !== 'all'
+          ? publishersRef.current.find((p) => p.id === selectedPublisherId)?.name
+          : undefined;
+      const selectedSerName =
+        selectedSeriesId !== 'all'
+          ? seriesListRef.current.find((s) => s.id === selectedSeriesId)?.name
+          : undefined;
       const items = await getPriceListProducts({
         classification: selectedClassification,
         publisherId: selectedPublisherId,
+        publisherName: selectedPubName,
         seriesId: selectedSeriesId,
+        seriesName: selectedSerName,
         searchTerm,
         onlyActive: true,
       });

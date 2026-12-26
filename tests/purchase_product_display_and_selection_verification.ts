@@ -38,16 +38,17 @@ const prodSample: ProductDocument = {
   updatedAt: '2026-01-01T00:00:00.000Z',
 };
 
-// 1 & 2. Initial empty product list until Publisher -> Series -> Class selected
+// 1 & 2. Initial empty product list before filters/search, then immediate display for Cases 1, 2, 3, and 4
 assert.equal(
   shouldDisplayPurchaseModalBooks({
     publisherFilter: 'all',
     seriesFilter: 'all',
     classFilter: 'all',
     seriesCount: 3,
+    searchTerm: '',
   }),
   false,
-  'Product list must start empty before filters are chosen'
+  'Product list must start empty before filters or search are entered'
 );
 assert.equal(
   shouldDisplayPurchaseModalBooks({
@@ -56,7 +57,8 @@ assert.equal(
     classFilter: 'all',
     seriesCount: 3,
   }),
-  false
+  true,
+  'Case 1: Selecting Publisher only must display Publisher products'
 );
 assert.equal(
   shouldDisplayPurchaseModalBooks({
@@ -65,7 +67,8 @@ assert.equal(
     classFilter: 'all',
     seriesCount: 3,
   }),
-  false
+  true,
+  'Case 2: Selecting Publisher + Series must display products across all classes'
 );
 assert.equal(
   shouldDisplayPurchaseModalBooks({
@@ -75,7 +78,18 @@ assert.equal(
     seriesCount: 3,
   }),
   true,
-  'Must display matching products once Publisher -> Series -> Class are selected'
+  'Case 3: Must display matching products when Publisher -> Series -> Class are all selected'
+);
+assert.equal(
+  shouldDisplayPurchaseModalBooks({
+    publisherFilter: 'all',
+    seriesFilter: 'all',
+    classFilter: 'all',
+    seriesCount: 0,
+    searchTerm: 'English',
+  }),
+  true,
+  'Case 4: Search term must display matching products even without selecting all dropdowns'
 );
 assert.equal(
   shouldDisplayPurchaseModalBooks({

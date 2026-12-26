@@ -243,8 +243,6 @@ export const EditSaleInvoiceModal: React.FC<EditSaleInvoiceModalProps> = ({
     [seriesList, selectedSeriesId]
   );
 
-  const requireSeriesSelection = !isLoadingSeries && seriesList.length > 0;
-
   const seriesMatchedProducts = useMemo(() => {
     if (!selectedPublisherId) return [];
     return filterEditModalHierarchyProducts({
@@ -253,7 +251,7 @@ export const EditSaleInvoiceModal: React.FC<EditSaleInvoiceModalProps> = ({
       publisherName: selectedPublisherObj?.name,
       seriesId: selectedSeriesId || undefined,
       seriesName: selectedSeriesObj?.name,
-      requireSeriesSelection,
+      requireSeriesSelection: false,
     });
   }, [
     selectedPublisherId,
@@ -261,7 +259,6 @@ export const EditSaleInvoiceModal: React.FC<EditSaleInvoiceModalProps> = ({
     selectedPublisherObj?.name,
     selectedSeriesId,
     selectedSeriesObj?.name,
-    requireSeriesSelection,
   ]);
 
   const availableClassOptions = useMemo(
@@ -279,19 +276,13 @@ export const EditSaleInvoiceModal: React.FC<EditSaleInvoiceModalProps> = ({
           })
         : [];
     }
-    if (requireSeriesSelection && !selectedSeriesId && !hasSearch) {
-      return [];
-    }
-    if (!selectedClass && availableClassOptions.length > 0 && !hasSearch) {
-      return [];
-    }
     return filterEditModalHierarchyProducts({
       products: publisherProducts,
       publisherId: selectedPublisherId,
       publisherName: selectedPublisherObj?.name,
       seriesId: selectedSeriesId || undefined,
       seriesName: selectedSeriesObj?.name,
-      requireSeriesSelection,
+      requireSeriesSelection: false,
       selectedClass: selectedClass || undefined,
       searchTerm: productSearchTerm,
     });
@@ -299,10 +290,8 @@ export const EditSaleInvoiceModal: React.FC<EditSaleInvoiceModalProps> = ({
     productSearchTerm,
     selectedPublisherId,
     searchedProducts,
-    requireSeriesSelection,
     selectedSeriesId,
     selectedClass,
-    availableClassOptions.length,
     publisherProducts,
     selectedPublisherObj?.name,
     selectedSeriesObj?.name,
@@ -656,8 +645,8 @@ export const EditSaleInvoiceModal: React.FC<EditSaleInvoiceModalProps> = ({
                         : isLoadingSeries
                         ? 'Loading series...'
                         : seriesList.length === 0
-                        ? 'No series configured'
-                        : '-- Select Series --'}
+                        ? 'All Series (None configured)'
+                        : 'All Series'}
                     </option>
                     {seriesList.map((ser) => (
                       <option key={ser.id} value={ser.id}>
@@ -675,8 +664,7 @@ export const EditSaleInvoiceModal: React.FC<EditSaleInvoiceModalProps> = ({
                     disabled={
                       !selectedPublisherId ||
                       isLoadingSeries ||
-                      isLoadingPublisherProducts ||
-                      (requireSeriesSelection && !selectedSeriesId)
+                      isLoadingPublisherProducts
                     }
                     value={selectedClass}
                     onChange={(e) => setSelectedClass(e.target.value)}
@@ -687,11 +675,9 @@ export const EditSaleInvoiceModal: React.FC<EditSaleInvoiceModalProps> = ({
                         ? 'First select a publisher'
                         : isLoadingSeries || isLoadingPublisherProducts
                         ? 'Loading classes...'
-                        : requireSeriesSelection && !selectedSeriesId
-                        ? 'First select a series'
                         : availableClassOptions.length === 0
                         ? 'All products shown below'
-                        : `-- Select Class (${availableClassOptions.length}) --`}
+                        : `All Classes (${availableClassOptions.length})`}
                     </option>
                     {availableClassOptions.map((clsOpt) => (
                       <option key={clsOpt.value} value={clsOpt.value}>
@@ -758,9 +744,7 @@ export const EditSaleInvoiceModal: React.FC<EditSaleInvoiceModalProps> = ({
                 </div>
               ) : selectedPublisherId &&
                 !isLoadingSeries &&
-                !isLoadingPublisherProducts &&
-                (!requireSeriesSelection || selectedSeriesId) &&
-                (selectedClass || availableClassOptions.length === 0 || productSearchTerm.trim()) ? (
+                !isLoadingPublisherProducts ? (
                 <div className="p-2.5 bg-white border border-slate-200 rounded-lg text-center text-[11px] text-slate-500">
                   No matching products found for this Publisher / Series / Class filter.
                 </div>

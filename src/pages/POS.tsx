@@ -468,6 +468,22 @@ export const POS: React.FC = () => {
     []
   );
 
+  const searchSequenceRef = useRef(0);
+
+  const appendUniqueSearchResults = useCallback((incoming: ProductSearchResult[]) => {
+    setSearchResults((prev) => {
+      const seen = new Set(prev.map((p) => p.id));
+      const next = [...prev];
+      for (const item of incoming) {
+        if (item && item.id && !seen.has(item.id)) {
+          seen.add(item.id);
+          next.push(item);
+        }
+      }
+      return next;
+    });
+  }, []);
+
   const executeSearch = useCallback(
     async (
       text: string,
@@ -487,6 +503,8 @@ export const POS: React.FC = () => {
         ? seriesListRef.current.find((s) => s.id === serId)?.name
         : undefined;
 
+      const reqId = ++searchSequenceRef.current;
+
       // 1. Browsing with empty search text (< 2 characters)
       if (!clean || clean.length < 2) {
         if (overrideCategory === 'book') {
@@ -501,13 +519,14 @@ export const POS: React.FC = () => {
                 undefined,
                 resolvedSeriesName
               );
+              if (reqId !== searchSequenceRef.current) return;
               setSearchResults(res.products);
               setHasMore(res.hasMore);
               setNextCursor(res.nextCursor);
             } catch (err) {
               console.error('Hierarchy load error:', err);
             } finally {
-              setIsSearching(false);
+              if (reqId === searchSequenceRef.current) setIsSearching(false);
             }
             return;
           }
@@ -520,13 +539,14 @@ export const POS: React.FC = () => {
               sheetCount: nbSheets,
               size: nbSize,
             });
+            if (reqId !== searchSequenceRef.current) return;
             setSearchResults(res.products);
             setHasMore(res.hasMore);
             setNextCursor(res.nextCursor);
           } catch (err) {
             console.error('Notebook filter load error:', err);
           } finally {
-            setIsSearching(false);
+            if (reqId === searchSequenceRef.current) setIsSearching(false);
           }
           return;
         }
@@ -544,6 +564,7 @@ export const POS: React.FC = () => {
         // 2a. Check if exact structured SKU matches first (e.g. BK-SIN-001 or NB-A4-100)
         if (/[0-9-]/.test(clean)) {
           const exact = await searchProductBySku(clean);
+          if (reqId !== searchSequenceRef.current) return;
           if (exact && exact.isActive !== false) {
             let matches = true;
             if (overrideCategory === 'book') {
@@ -585,6 +606,7 @@ export const POS: React.FC = () => {
           null,
           100
         );
+        if (reqId !== searchSequenceRef.current) return;
 
         const filtered = formatPosSearchResults(
           res.products,
@@ -599,7 +621,7 @@ export const POS: React.FC = () => {
       } catch (err) {
         console.error('Search error:', err);
       } finally {
-        setIsSearching(false);
+        if (reqId === searchSequenceRef.current) setIsSearching(false);
       }
     },
     [formatPosSearchResults]
@@ -772,7 +794,7 @@ export const POS: React.FC = () => {
           nbSheets,
           nbSize
         );
-        setSearchResults((prev) => [...prev, ...filtered]);
+        appendUniqueSearchResults(filtered);
         setHasMore(res.hasMore);
         setNextCursor(res.lastDoc);
       } else if (currentCat === 'book' && (hasPub || hasSer || hasClass)) {
@@ -784,7 +806,7 @@ export const POS: React.FC = () => {
           undefined,
           resolvedSeriesName
         );
-        setSearchResults((prev) => [...prev, ...res.products]);
+        appendUniqueSearchResults(res.products);
         setHasMore(res.hasMore);
         setNextCursor(res.nextCursor);
       } else if (currentCat === 'notebook_register') {
@@ -796,7 +818,7 @@ export const POS: React.FC = () => {
           },
           nextCursor
         );
-        setSearchResults((prev) => [...prev, ...res.products]);
+        appendUniqueSearchResults(res.products);
         setHasMore(res.hasMore);
         setNextCursor(res.nextCursor);
       }

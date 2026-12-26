@@ -205,12 +205,16 @@ export const CustomerBillModal: React.FC<CustomerBillModalProps> = ({
     const timer = setTimeout(async () => {
       setIsSearching(true);
       try {
+        const selectedPubObj = publishersList.find((pub) => pub.id === publisherFilter);
+        const selectedSerObj = seriesList.find((ser) => ser.id === seriesFilter);
         const result = await getProductsPaginated(
           {
             status: 'active',
             searchTerm: term || undefined,
             publisherId: publisherFilter !== 'all' ? publisherFilter : undefined,
+            publisherName: selectedPubObj?.name,
             seriesId: seriesFilter !== 'all' ? seriesFilter : undefined,
+            seriesName: selectedSerObj?.name,
             targetClass: classFilter !== 'all' ? classFilter : undefined,
             classification:
               filterMode === 'books'
