@@ -506,3 +506,52 @@ export const buildSettledNonCreditInvoiceItems = (
       };
     });
 };
+
+export interface SubAccountProfileUpdateInput {
+  name?: string;
+  contactPerson?: string;
+  phone?: string;
+  address?: string;
+  city?: string;
+}
+
+/**
+ * Safely applies profile-only edits to an existing CustomerSubAccount entry
+ * while preserving its unique ID, openingBalance, createdAt timestamp, and
+ * without altering any customer Khata balances or financial records.
+ */
+export const applySubAccountProfileUpdate = (
+  existingSubAccounts: readonly CustomerSubAccount[],
+  subAccountId: string,
+  updates: SubAccountProfileUpdateInput
+): { updatedSubAccounts: CustomerSubAccount[]; updatedSubAccount: CustomerSubAccount } => {
+  if (!subAccountId || !subAccountId.trim()) {
+    throw new Error('Sub-Shop ID is required');
+  }
+  if (updates.name !== undefined && !updates.name.trim()) {
+    throw new Error('Sub-Shop name is required');
+  }
+
+  let matched: CustomerSubAccount | null = null;
+  const updatedSubAccounts = existingSubAccounts.map((sub) => {
+    if (sub.id !== subAccountId) return sub;
+    const next: CustomerSubAccount = {
+      ...sub,
+      ...(updates.name !== undefined && { name: updates.name.trim() }),
+      ...(updates.contactPerson !== undefined && {
+        contactPerson: updates.contactPerson.trim() || undefined,
+      }),
+      ...(updates.phone !== undefined && { phone: updates.phone.trim() || undefined }),
+      ...(updates.address !== undefined && { address: updates.address.trim() || undefined }),
+      ...(updates.city !== undefined && { city: updates.city.trim() || undefined }),
+    };
+    matched = next;
+    return next;
+  });
+
+  if (!matched) {
+    throw new Error('Sub-Shop account not found');
+  }
+
+  return { updatedSubAccounts, updatedSubAccount: matched };
+};

@@ -32,6 +32,10 @@ import {
   generateDefaultPortalPin,
   syncCustomerPortal,
 } from './customerPortalService';
+import {
+  applySubAccountProfileUpdate,
+  type SubAccountProfileUpdateInput,
+} from '../utils/subAccountHelpers';
 
 export interface CustomerFilters {
   type?: CustomerType | 'all';
@@ -722,27 +726,21 @@ export const addCustomerSubAccount = async (
 export const updateCustomerSubAccount = async (
   customerId: string,
   subAccountId: string,
-  updates: Partial<Omit<CustomerSubAccount, 'id' | 'createdAt'>>,
+  updates: SubAccountProfileUpdateInput,
   userId = 'system',
   userEmail = 'admin@sadiqbookagency.com'
-): Promise<void> => {
+): Promise<CustomerSubAccount> => {
   if (!db || !customerId) throw new Error('Firestore not initialized or invalid customer ID');
 
   const customer = await getCustomerById(customerId);
   if (!customer) throw new Error('Customer not found');
 
   const existingSubAccounts = Array.isArray(customer.subAccounts) ? customer.subAccounts : [];
-  const updatedSubAccounts = existingSubAccounts.map((sub) => {
-    if (sub.id !== subAccountId) return sub;
-    return {
-      ...sub,
-      ...(updates.name !== undefined && { name: updates.name.trim() }),
-      ...(updates.contactPerson !== undefined && { contactPerson: updates.contactPerson.trim() || undefined }),
-      ...(updates.phone !== undefined && { phone: updates.phone.trim() || undefined }),
-      ...(updates.address !== undefined && { address: updates.address.trim() || undefined }),
-      ...(updates.city !== undefined && { city: updates.city.trim() || undefined }),
-    };
-  });
+  const { updatedSubAccounts, updatedSubAccount } = applySubAccountProfileUpdate(
+    existingSubAccounts,
+    subAccountId,
+    updates
+  );
 
   const docRef = doc(db, 'customers', customerId);
   await updateDoc(docRef, {
@@ -754,11 +752,13 @@ export const updateCustomerSubAccount = async (
   await logAuditEvent(
     'UPDATE_SUB_ACCOUNT',
     'customers',
-    `Updated sub-account "${subAccountId}" for customer: ${customer.name}`,
+    `Updated sub-account profile "${updatedSubAccount.name}" (${subAccountId}) for customer: ${customer.name}`,
     customerId,
     userId,
     userEmail
   );
+
+  return updatedSubAccount;
 };
 
 export const deleteCustomerSubAccount = async (

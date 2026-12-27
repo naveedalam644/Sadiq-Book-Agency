@@ -41,6 +41,7 @@ import {
 } from '../../services/customerPortalService';
 import {
   addCustomerSubAccount,
+  updateCustomerSubAccount,
   deleteCustomerSubAccount,
   getCustomerById,
 } from '../../services/customerService';
@@ -48,6 +49,7 @@ import { useAuth } from '../../hooks/useAuth';
 import { useToast } from '../../hooks/useToast';
 import type {
   CustomerDocument,
+  CustomerSubAccount,
   CustomerDiscountDocument,
   CustomerLedgerDocument,
   SaleDocument,
@@ -124,6 +126,69 @@ export const CustomerDetailModal: React.FC<CustomerDetailModalProps> = ({
   const [subOpeningBalance, setSubOpeningBalance] = useState<number | ''>(0);
   const [isSavingSub, setIsSavingSub] = useState(false);
   const [deletingSubId, setDeletingSubId] = useState<string | null>(null);
+
+  // Edit Sub-Shop Profile state
+  const [editingSubAccount, setEditingSubAccount] = useState<CustomerSubAccount | null>(null);
+  const [editSubName, setEditSubName] = useState('');
+  const [editSubContact, setEditSubContact] = useState('');
+  const [editSubPhone, setEditSubPhone] = useState('');
+  const [editSubAddress, setEditSubAddress] = useState('');
+  const [editSubCity, setEditSubCity] = useState('');
+  const [isUpdatingSub, setIsUpdatingSub] = useState(false);
+  const [editSubError, setEditSubError] = useState<string | null>(null);
+
+  const handleOpenEditSubAccount = (sub: CustomerSubAccount) => {
+    setEditingSubAccount(sub);
+    setEditSubName(sub.name || '');
+    setEditSubContact(sub.contactPerson || '');
+    setEditSubPhone(sub.phone || '');
+    setEditSubAddress(sub.address || '');
+    setEditSubCity(sub.city || '');
+    setEditSubError(null);
+  };
+
+  const handleUpdateSubAccount = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!customer || !editingSubAccount) return;
+    if (!editSubName.trim()) {
+      setEditSubError('Sub-Shop / Business name is required.');
+      return;
+    }
+
+    setIsUpdatingSub(true);
+    setEditSubError(null);
+    try {
+      const activeUid = currentUser?.uid || 'admin';
+      const activeEmail = currentUser?.email || 'admin@sadiqbookagency.com';
+      const updatedSub = await updateCustomerSubAccount(
+        customer.id,
+        editingSubAccount.id,
+        {
+          name: editSubName.trim(),
+          contactPerson: editSubContact,
+          phone: editSubPhone,
+          address: editSubAddress,
+          city: editSubCity,
+        },
+        activeUid,
+        activeEmail
+      );
+
+      const syncSubList = (list?: CustomerSubAccount[]) =>
+        (list || []).map((s) => (s.id === updatedSub.id ? updatedSub : s));
+
+      setLiveCustomer((prev) =>
+        prev ? { ...prev, subAccounts: syncSubList(prev.subAccounts) } : prev
+      );
+      await loadCustomerDetails();
+      toastSuccess(`Sub-shop "${updatedSub.name}" profile updated.`);
+      setEditingSubAccount(null);
+    } catch (err: any) {
+      setEditSubError(err?.message || 'Failed to update sub-shop profile.');
+    } finally {
+      setIsUpdatingSub(false);
+    }
+  };
 
   const handleAddSubAccount = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -597,6 +662,8 @@ export const CustomerDetailModal: React.FC<CustomerDetailModalProps> = ({
       setSubAccountFilter('all');
       setLedgerSubAccountFilter('all');
       setInvoiceFilter('all_outstanding');
+      setEditingSubAccount(null);
+      setEditSubError(null);
       loadCustomerDetails();
     }
   }, [isOpen, customer, loadCustomerDetails]);
@@ -610,7 +677,7 @@ export const CustomerDetailModal: React.FC<CustomerDetailModalProps> = ({
   const isOverCreditLimit = creditLimit > 0 && currentBal > creditLimit;
 
   const filteredInvoices = invoices.filter((inv) => {
-    const allSubs = customer.subAccounts || [];
+    const allSubs = activeCustomer.subAccounts || [];
     if (subAccountFilter !== 'all') {
       if (subAccountFilter === 'direct') {
         if (isSaleAssignedToAnySubAccount(inv.sale, allSubs)) return false;
@@ -1057,17 +1124,17 @@ export const CustomerDetailModal: React.FC<CustomerDetailModalProps> = ({
               <div className="p-3 bg-blue-50/70 border border-blue-200 rounded-xl">
                 <span className="text-[10px] font-bold uppercase text-blue-800 block">Total Sub-Shops</span>
                 <span className="text-lg font-black text-blue-950 block mt-0.5">
-                  {customer.subAccounts?.length || 0} Accounts
+                  {activeCustomer.subAccounts?.length || 0} Accounts
                 </span>
                 <span className="text-[10px] text-blue-600">Client shops/branches</span>
               </div>
               <div className="p-3 bg-slate-50 border border-slate-200 rounded-xl">
                 <span className="text-[10px] font-bold uppercase text-slate-500 block">Total Sub-Shop Invoices</span>
                 <span className="text-lg font-black text-slate-900 block mt-0.5">
-                  {invoices.filter((i) => isSaleAssignedToAnySubAccount(i.sale, customer.subAccounts || [])).length} Bills
+                  {invoices.filter((i) => isSaleAssignedToAnySubAccount(i.sale, activeCustomer.subAccounts || [])).length} Bills
                 </span>
                 <span className="text-[10px] text-slate-500">
-                  Total Billed: {formatCurrency(invoices.filter((i) => isSaleAssignedToAnySubAccount(i.sale, customer.subAccounts || [])).reduce((sum, i) => sum + (i.sale.grandTotal || 0), 0))}
+                  Total Billed: {formatCurrency(invoices.filter((i) => isSaleAssignedToAnySubAccount(i.sale, activeCustomer.subAccounts || [])).reduce((sum, i) => sum + (i.sale.grandTotal || 0), 0))}
                 </span>
               </div>
               <div className="p-3 bg-rose-50/60 border border-rose-200 rounded-xl">
@@ -1075,11 +1142,11 @@ export const CustomerDetailModal: React.FC<CustomerDetailModalProps> = ({
                 <span className="text-lg font-black text-rose-900 block mt-0.5">
                   {formatCurrency(
                     Math.round(
-                      (customer.subAccounts || []).reduce((sum, sub) => {
+                      (activeCustomer.subAccounts || []).reduce((sum, sub) => {
                         const subSummary = subAccountSummaries.get(sub.id);
                         if (subSummary) return sum + subSummary.remainingDebt;
                         const subInvs = invoices.filter((i) =>
-                          doesSaleBelongToSubAccount(i.sale, sub, customer.subAccounts || [])
+                          doesSaleBelongToSubAccount(i.sale, sub, activeCustomer.subAccounts || [])
                         );
                         return (
                           sum +
@@ -1106,19 +1173,19 @@ export const CustomerDetailModal: React.FC<CustomerDetailModalProps> = ({
                       <th className="px-3 py-2.5 text-center">Invoices</th>
                       <th className="px-3 py-2.5 text-right">Total Billed</th>
                       <th className="px-3 py-2.5 text-right text-rose-700">Pending Debt</th>
-                      <th className="px-3 py-2.5 text-center w-28">Actions</th>
+                      <th className="px-3 py-2.5 text-center w-36">Actions</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100">
-                    {(!customer.subAccounts || customer.subAccounts.length === 0) ? (
+                    {(!activeCustomer.subAccounts || activeCustomer.subAccounts.length === 0) ? (
                       <tr>
                         <td colSpan={7} className="text-center py-8 text-slate-400">
                           No sub-shops or client accounts registered yet. Click "Add Sub-Shop / Branch" above to add shops like KPK BOOK STORE or BOOK LAND AGENCY.
                         </td>
                       </tr>
                     ) : (
-                      customer.subAccounts.map((sub) => {
-                        const allSubs = customer.subAccounts || [];
+                      activeCustomer.subAccounts.map((sub) => {
+                        const allSubs = activeCustomer.subAccounts || [];
                         const subInvs = invoices.filter((i) =>
                           doesSaleBelongToSubAccount(i.sale, sub, allSubs)
                         );
@@ -1155,7 +1222,7 @@ export const CustomerDetailModal: React.FC<CustomerDetailModalProps> = ({
                               <span className="font-mono text-[10.5px] text-slate-500">{sub.phone || '—'}</span>
                             </td>
                             <td className="px-3 py-2.5 text-slate-600">
-                              {sub.city || sub.address || '—'}
+                              {[sub.address, sub.city].filter(Boolean).join(', ') || '—'}
                             </td>
                             <td className="px-3 py-2.5 text-center font-bold font-mono text-slate-800">
                               {subInvs.length}
@@ -1201,6 +1268,15 @@ export const CustomerDetailModal: React.FC<CustomerDetailModalProps> = ({
                                 title="View Khata ledger for this sub-shop"
                               >
                                 Khata
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => handleOpenEditSubAccount(sub)}
+                                className="p-1 text-slate-500 hover:text-[#071F49] transition cursor-pointer"
+                                title="Edit Profile"
+                                aria-label={`Edit profile for ${sub.name}`}
+                              >
+                                <Edit2 className="w-3.5 h-3.5" />
                               </button>
                               <button
                                 type="button"
@@ -1359,7 +1435,7 @@ export const CustomerDetailModal: React.FC<CustomerDetailModalProps> = ({
                 </button>
               </div>
 
-              {customer.type === 'wholesaler' && (customer.subAccounts?.length || 0) > 0 && (
+              {activeCustomer.type === 'wholesaler' && (activeCustomer.subAccounts?.length || 0) > 0 && (
                 <div className="flex items-center gap-1.5 bg-blue-50/80 border border-blue-200 px-2 py-1 rounded-lg text-xs">
                   <span className="font-bold text-blue-900 text-[11px]">Sub-Shop:</span>
                   <select
@@ -1369,11 +1445,11 @@ export const CustomerDetailModal: React.FC<CustomerDetailModalProps> = ({
                   >
                     <option value="all">All Invoices ({invoices.length})</option>
                     <option value="direct">
-                      Direct (Main Shop) ({invoices.filter((i) => !isSaleAssignedToAnySubAccount(i.sale, customer.subAccounts || [])).length})
+                      Direct (Main Shop) ({invoices.filter((i) => !isSaleAssignedToAnySubAccount(i.sale, activeCustomer.subAccounts || [])).length})
                     </option>
-                    {customer.subAccounts?.map((sub) => (
+                    {activeCustomer.subAccounts?.map((sub) => (
                       <option key={sub.id} value={sub.id}>
-                        {sub.name} ({invoices.filter((i) => doesSaleBelongToSubAccount(i.sale, sub, customer.subAccounts || [])).length})
+                        {sub.name} ({invoices.filter((i) => doesSaleBelongToSubAccount(i.sale, sub, activeCustomer.subAccounts || [])).length})
                       </option>
                     ))}
                   </select>
@@ -1828,6 +1904,78 @@ export const CustomerDetailModal: React.FC<CustomerDetailModalProps> = ({
                 isLoading={isSavingSub}
               >
                 Save Sub-Shop
+              </Button>
+            </div>
+          </form>
+        </Modal>
+      )}
+
+      {/* Sub-Account Profile Edit Modal */}
+      {editingSubAccount && customer && (
+        <Modal
+          isOpen={Boolean(editingSubAccount)}
+          onClose={() => !isUpdatingSub && setEditingSubAccount(null)}
+          title={`Edit Profile: ${editingSubAccount.name}`}
+          description="Update sub-shop profile details. Existing Khata balance, Paper Khata opening balance, invoices, and payments remain untouched."
+          size="md"
+        >
+          <form onSubmit={handleUpdateSubAccount} className="space-y-3.5">
+            {editSubError && (
+              <div className="p-2.5 bg-rose-50 border border-rose-200 rounded-xl text-xs text-rose-700 font-medium">
+                {editSubError}
+              </div>
+            )}
+            <Input
+              label="Sub-Shop / Client Business Name *"
+              placeholder="e.g. KPK BOOK STORE"
+              value={editSubName}
+              onChange={(e) => setEditSubName(e.target.value)}
+              required
+              autoFocus
+            />
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <Input
+                label="Contact Person Name"
+                placeholder="e.g. Muhammad Asif"
+                value={editSubContact}
+                onChange={(e) => setEditSubContact(e.target.value)}
+              />
+              <Input
+                label="Mobile / Phone Number"
+                placeholder="e.g. 0300-1234567"
+                value={editSubPhone}
+                onChange={(e) => setEditSubPhone(e.target.value)}
+              />
+            </div>
+            <Input
+              label="Address"
+              placeholder="Shop address, market, or street details"
+              value={editSubAddress}
+              onChange={(e) => setEditSubAddress(e.target.value)}
+            />
+            <Input
+              label="City / District / Area"
+              placeholder="e.g. Peshawar, Mardan, Swat"
+              value={editSubCity}
+              onChange={(e) => setEditSubCity(e.target.value)}
+            />
+            <div className="flex items-center justify-end gap-2 pt-2 border-t border-slate-200">
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                disabled={isUpdatingSub}
+                onClick={() => setEditingSubAccount(null)}
+              >
+                Cancel
+              </Button>
+              <Button
+                type="submit"
+                variant="gold"
+                size="sm"
+                isLoading={isUpdatingSub}
+              >
+                Save Changes
               </Button>
             </div>
           </form>
