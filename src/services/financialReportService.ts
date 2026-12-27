@@ -39,7 +39,9 @@ import type {
   CustomerDocument,
   CustomerLedgerDocument,
   SupplierDocument,
+  CustomerExtraDiscountDocument,
 } from '../types/database';
+import { getExtraDiscountsInDateRange } from './customerExtraDiscountService';
 import type {
   DateRange,
   SalesReportFilters,
@@ -157,6 +159,7 @@ export const getSalesReport = async (
 
   const sales: SaleDocument[] = [];
   const returns: SaleReturnDocument[] = [];
+  let extraDiscounts: CustomerExtraDiscountDocument[] = [];
 
   if (db) {
     // 1. Fetch Sales within bounded date range using batch pagination
@@ -216,6 +219,8 @@ export const getSalesReport = async (
         lastReturnDoc = snap.docs[snap.docs.length - 1];
       }
     }
+
+    extraDiscounts = await getExtraDiscountsInDateRange(cleanStart, dateRange.endDate);
   }
 
   // 3. Apply client-side secondary filters
@@ -249,11 +254,12 @@ export const getSalesReport = async (
   let actualCashReceived = 0;
   let totalOutstandingCredit = 0;
 
-  // Daily map: date -> { invoiceCount, grossSales, returnsAmount, cashReceived, creditAdded }
+  // Daily map: date -> { invoiceCount, grossSales, returnsAmount, extraDiscountAmount, cashReceived, creditAdded }
   const dailyMap = new Map<string, {
     invoiceCount: number;
     grossSales: number;
     returnsAmount: number;
+    extraDiscountAmount: number;
     cashReceived: number;
     creditAdded: number;
   }>();
@@ -304,6 +310,7 @@ export const getSalesReport = async (
         invoiceCount: 0,
         grossSales: 0,
         returnsAmount: 0,
+        extraDiscountAmount: 0,
         cashReceived: 0,
         creditAdded: 0,
       });
@@ -349,13 +356,54 @@ export const getSalesReport = async (
         invoiceCount: 0,
         grossSales: 0,
         returnsAmount: refund,
+        extraDiscountAmount: 0,
         cashReceived: 0,
         creditAdded: 0,
       });
     }
   }
 
-  const netSales = roundMoney(totalGrossSales - totalSalesReturns);
+  // Extra discount adjustments aggregation (excluded only when explicitly filtering to cash/bank-only sales)
+  let totalExtraDiscounts = 0;
+  const includeExtraDiscounts =
+    !filters.paymentMethod || filters.paymentMethod === 'all' || filters.paymentMethod === 'credit';
+  const filteredExtraDiscounts = includeExtraDiscounts
+    ? extraDiscounts.filter((adj) => {
+        if (!filters.searchTerm || !filters.searchTerm.trim()) return true;
+        const term = filters.searchTerm.trim().toLowerCase();
+        return (
+          (adj.adjustmentNo || '').toLowerCase().includes(term) ||
+          (adj.customerName || '').toLowerCase().includes(term) ||
+          (adj.publisherName || '').toLowerCase().includes(term) ||
+          (adj.seriesName || '').toLowerCase().includes(term)
+        );
+      })
+    : [];
+
+  for (const adj of filteredExtraDiscounts) {
+    const amt = roundMoney(adj.extraDiscountAmount);
+    if (amt <= 0) continue;
+    totalExtraDiscounts = roundMoney(totalExtraDiscounts + amt);
+
+    const aDate = (adj.adjustmentDate || '').split('T')[0];
+    if (aDate) {
+      if (dailyMap.has(aDate)) {
+        const dEntry = dailyMap.get(aDate)!;
+        dEntry.extraDiscountAmount = roundMoney(dEntry.extraDiscountAmount + amt);
+      } else {
+        dailyMap.set(aDate, {
+          invoiceCount: 0,
+          grossSales: 0,
+          returnsAmount: 0,
+          extraDiscountAmount: amt,
+          cashReceived: 0,
+          creditAdded: 0,
+        });
+      }
+    }
+  }
+
+  const netSales = roundMoney(totalGrossSales - totalSalesReturns - totalExtraDiscounts);
   const totalInvoicesCount = filteredSales.length;
   const averageInvoiceValue = safeDivide(totalGrossSales, totalInvoicesCount);
 
@@ -366,7 +414,8 @@ export const getSalesReport = async (
       invoiceCount: d.invoiceCount,
       grossSales: d.grossSales,
       returnsAmount: d.returnsAmount,
-      netSales: roundMoney(d.grossSales - d.returnsAmount),
+      extraDiscountAmount: d.extraDiscountAmount,
+      netSales: roundMoney(d.grossSales - d.returnsAmount - d.extraDiscountAmount),
       cashReceived: d.cashReceived,
       creditAdded: d.creditAdded,
     }))
@@ -405,6 +454,7 @@ export const getSalesReport = async (
   const summary: SalesReportSummary = {
     totalGrossSales,
     totalSalesReturns,
+    totalExtraDiscounts,
     netSales,
     totalCashSales,
     totalCreditSales,
@@ -658,7 +708,8 @@ export const calculateOperatingProfitLossMetrics = (
   sales: SaleDocument[],
   returns: SaleReturnDocument[],
   expenses: ExpenseDocument[],
-  dateRange: DateRange
+  dateRange: DateRange,
+  extraDiscounts: CustomerExtraDiscountDocument[] = []
 ): OperatingProfitLossReportData => {
   // 1. Calculate Gross Sales & Gross COGS from sales
   let grossSales = 0;
@@ -672,6 +723,7 @@ export const calculateOperatingProfitLossMetrics = (
     {
       grossSales: number;
       salesReturns: number;
+      extraSalesDiscounts: number;
       grossCOGS: number;
       returnedCOGS: number;
       operatingExpenses: number;
@@ -689,6 +741,7 @@ export const calculateOperatingProfitLossMetrics = (
       entry = {
         grossSales: 0,
         salesReturns: 0,
+        extraSalesDiscounts: 0,
         grossCOGS: 0,
         returnedCOGS: 0,
         operatingExpenses: 0,
@@ -826,8 +879,28 @@ export const calculateOperatingProfitLossMetrics = (
     }
   }
 
+  // 3b. Calculate Extra Customer Discount Adjustments (Revenue/Discount deduction without altering COGS/Cash)
+  let extraSalesDiscounts = 0;
+  const seenExtraDiscIds = new Set<string>();
+  for (const adj of extraDiscounts) {
+    if (!adj) continue;
+    const key = adj.id || adj.adjustmentSessionId || adj.adjustmentNo;
+    if (key && seenExtraDiscIds.has(key)) continue;
+    if (key) seenExtraDiscIds.add(key);
+
+    const amt = roundMoney(adj.extraDiscountAmount);
+    if (amt <= 0) continue;
+    extraSalesDiscounts = roundMoney(extraSalesDiscounts + amt);
+
+    const adjDate = (adj.adjustmentDate || '').split('T')[0];
+    if (adjDate) {
+      const dEntry = getDailyEntry(adjDate);
+      dEntry.extraSalesDiscounts = roundMoney(dEntry.extraSalesDiscounts + amt);
+    }
+  }
+
   // 4. Operating P&L Equations
-  const netSales = roundMoney(grossSales - salesReturns);
+  const netSales = roundMoney(grossSales - salesReturns - extraSalesDiscounts);
   const netCOGS = roundMoney(grossCOGS - returnedCOGS);
   const grossProfit = roundMoney(netSales - netCOGS);
   const grossProfitMargin =
@@ -839,7 +912,7 @@ export const calculateOperatingProfitLossMetrics = (
   // Build daily breakdown sorted chronologically
   const dailyBreakdown: DailyProfitLossBreakdown[] = Array.from(dailyMap.entries())
     .map(([date, d]) => {
-      const dNetSales = roundMoney(d.grossSales - d.salesReturns);
+      const dNetSales = roundMoney(d.grossSales - d.salesReturns - d.extraSalesDiscounts);
       const dNetCOGS = roundMoney(d.grossCOGS - d.returnedCOGS);
       const dGrossProfit = roundMoney(dNetSales - dNetCOGS);
       const dGrossMargin =
@@ -852,6 +925,7 @@ export const calculateOperatingProfitLossMetrics = (
         date,
         grossSales: d.grossSales,
         salesReturns: d.salesReturns,
+        extraSalesDiscounts: d.extraSalesDiscounts,
         netSales: dNetSales,
         grossCOGS: d.grossCOGS,
         returnedCOGS: d.returnedCOGS,
@@ -897,6 +971,7 @@ export const calculateOperatingProfitLossMetrics = (
   const summary: ProfitLossSummary = {
     grossSales,
     salesReturns,
+    extraSalesDiscounts,
     netSales,
     grossCOGS,
     returnedCOGS,
@@ -961,6 +1036,7 @@ export const getOperatingProfitLossReport = async (
   const sales: SaleDocument[] = [];
   const returns: SaleReturnDocument[] = [];
   const expenses: ExpenseDocument[] = [];
+  let extraDiscounts: CustomerExtraDiscountDocument[] = [];
 
   if (db) {
     // 1. Fetch Sales within bounded date range using batch pagination
@@ -1053,12 +1129,16 @@ export const getOperatingProfitLossReport = async (
         lastExpenseDoc = snap.docs[snap.docs.length - 1];
       }
     }
+
+    extraDiscounts = await getExtraDiscountsInDateRange(cleanStart, dateRange.endDate);
   }
 
   // Client-side text filter if provided
   let filteredSales = sales;
   let filteredReturns = returns;
   let filteredExpenses = expenses;
+
+  let filteredExtraDiscounts = extraDiscounts;
 
   if (filters.searchTerm && filters.searchTerm.trim()) {
     const term = filters.searchTerm.trim().toLowerCase();
@@ -1078,13 +1158,21 @@ export const getOperatingProfitLossReport = async (
         e.title.toLowerCase().includes(term) ||
         (e.paidTo && e.paidTo.toLowerCase().includes(term))
     );
+    filteredExtraDiscounts = filteredExtraDiscounts.filter(
+      (adj) =>
+        (adj.adjustmentNo || '').toLowerCase().includes(term) ||
+        (adj.customerName || '').toLowerCase().includes(term) ||
+        (adj.publisherName || '').toLowerCase().includes(term) ||
+        (adj.seriesName || '').toLowerCase().includes(term)
+    );
   }
 
   const report = calculateOperatingProfitLossMetrics(
     filteredSales,
     filteredReturns,
     filteredExpenses,
-    dateRange
+    dateRange,
+    filteredExtraDiscounts
   );
 
   profitLossCache.set(cacheKey, { data: report, timestamp: Date.now() });
@@ -2332,27 +2420,35 @@ export const calculateFullAccountingReconciliation = (
   const items: ReconciliationItem[] = [];
 
   // Formula A: Sales Integrity
-  // Gross Sales - Sales Returns = Net Sales
+  // Gross Sales - Sales Returns - Extra Sales Discounts = Net Sales
   const grossSales = roundMoney(salesReport.summary.totalGrossSales);
   const salesReturns = roundMoney(salesReport.summary.totalSalesReturns);
+  const extraSalesDiscounts = roundMoney(salesReport.summary.totalExtraDiscounts || 0);
   const netSales = roundMoney(salesReport.summary.netSales);
-  const salesDiff = roundMoney(Math.abs(roundMoney(grossSales - salesReturns) - netSales));
+  const netSalesCalc = roundMoney(grossSales - salesReturns - extraSalesDiscounts);
+  const salesDiff = roundMoney(Math.abs(netSalesCalc - netSales));
   const isSalesBalanced = salesDiff === 0;
 
   items.push({
     id: 'rec_sales',
     category: 'sales',
     categoryLabel: 'A. Sales Revenue',
-    title: 'Sales Integrity: Gross Sales − Sales Returns = Net Sales',
-    formula: `${grossSales} − ${salesReturns} = ${netSales}`,
-    leftTermLabel: 'Gross Sales − Returns',
-    leftValue: roundMoney(grossSales - salesReturns),
+    title:
+      extraSalesDiscounts > 0
+        ? 'Sales Integrity: Gross Sales − Returns − Extra Discounts = Net Sales'
+        : 'Sales Integrity: Gross Sales − Sales Returns = Net Sales',
+    formula:
+      extraSalesDiscounts > 0
+        ? `${grossSales} − ${salesReturns} − ${extraSalesDiscounts} = ${netSales}`
+        : `${grossSales} − ${salesReturns} = ${netSales}`,
+    leftTermLabel: extraSalesDiscounts > 0 ? 'Gross − Returns − Extra Disc.' : 'Gross Sales − Returns',
+    leftValue: netSalesCalc,
     rightTermLabel: 'Net Sales Revenue',
     rightValue: netSales,
     difference: salesDiff,
     isBalanced: isSalesBalanced,
     statusText: isSalesBalanced ? 'Balanced' : `Discrepancy: PKR ${salesDiff}`,
-    explanation: 'Verifies that recorded sales returns deduct accurately from invoice totals.',
+    explanation: 'Verifies that recorded sales returns and extra discount adjustments deduct accurately from invoice totals.',
   });
 
   // Formula B1: Gross Profit Integrity
@@ -2542,6 +2638,7 @@ export const calculateFullAccountingReconciliation = (
   const summary: FullAccountingReconciliationSummary = {
     grossSales,
     salesReturns,
+    extraSalesDiscounts,
     netSales,
     grossCOGS: roundMoney(plReport.summary.grossCOGS),
     returnedCOGS: roundMoney(plReport.summary.returnedCOGS),

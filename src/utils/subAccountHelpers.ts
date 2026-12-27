@@ -148,7 +148,19 @@ export const computeUnifiedFifoAllocation = (params: {
   const specificInvoicePaymentMap = new Map<string, number>();
   const specificInvoicePaymentsBySub = new Map<string, number>();
   const subAccountPaymentPools = new Map<string, number>();
+  const subAccountCashPayments = new Map<string, number>();
   let generalPaymentsPool = 0;
+
+  const isNonCashCreditAdjustment = (entry: CustomerLedgerDocument): boolean => {
+    const id = entry.id || '';
+    const rec = entry.referenceReceiptNo || '';
+    const desc = (entry.description || '').toLowerCase();
+    return (
+      id.startsWith('LEDGER_EXD_') ||
+      rec.startsWith('EXD-') ||
+      desc.includes('extra discount')
+    );
+  };
 
   interface NonInvoiceDebitRow {
     id: string;
@@ -193,9 +205,10 @@ export const computeUnifiedFifoAllocation = (params: {
     }
 
     // Credit entries
+    const isDiscountAdj = isNonCashCreditAdjustment(entry);
     if (entry.referenceInvoiceNo) {
       const isReturn = Boolean(entry.description && entry.description.toLowerCase().includes('return'));
-      if (isReturn) {
+      if (isReturn || isDiscountAdj) {
         const cur = returnCreditsMap.get(entry.referenceInvoiceNo) || 0;
         returnCreditsMap.set(entry.referenceInvoiceNo, roundMoney2(cur + amount));
       } else {
@@ -213,6 +226,12 @@ export const computeUnifiedFifoAllocation = (params: {
         resolvedSubId,
         roundMoney2((subAccountPaymentPools.get(resolvedSubId) || 0) + amount)
       );
+      if (!isDiscountAdj) {
+        subAccountCashPayments.set(
+          resolvedSubId,
+          roundMoney2((subAccountCashPayments.get(resolvedSubId) || 0) + amount)
+        );
+      }
     } else {
       generalPaymentsPool = roundMoney2(generalPaymentsPool + amount);
     }
@@ -306,9 +325,6 @@ export const computeUnifiedFifoAllocation = (params: {
         netRemainingDebt,
       };
     });
-
-  // Track total unallocated payments actually received per sub-account BEFORE depletion
-  const initialSubAccountPayments = new Map(subAccountPaymentPools);
 
   // Unified chronological timeline for FIFO consumption:
   // Order by date ASC, createdAt ASC, and non-invoice opening debits before same-timestamp invoices.
@@ -446,7 +462,7 @@ export const computeUnifiedFifoAllocation = (params: {
 
     const excessAdvanceCredit = roundMoney2(subAccountPaymentPools.get(sub.id) || 0);
     const totalPaymentsReceived = roundMoney2(
-      (initialSubAccountPayments.get(sub.id) || 0) +
+      (subAccountCashPayments.get(sub.id) || 0) +
         (specificInvoicePaymentsBySub.get(sub.id) || 0)
     );
 

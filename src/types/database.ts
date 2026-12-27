@@ -789,3 +789,57 @@ export interface RoughBillDocument {
   updatedAt: string;
   createdByUserId?: string;
 }
+
+// 21. Customer Extra Discount Adjustments Collection ('customerExtraDiscounts')
+export interface CustomerExtraDiscountAllocation {
+  productId: string;
+  productTitle: string;
+  sku?: string;
+  publisherId?: string;
+  publisherName: string;
+  seriesId?: string;
+  seriesName: string;
+  targetClass?: string;
+  netQuantity: number;
+  grossSaleAmount: number;
+  originalDiscountAmount: number;
+  netSaleAmount: number;
+  extraDiscountAmount: number;
+}
+
+export interface CustomerExtraDiscountDocument {
+  id: string; // Deterministic ID / adjustmentSessionId
+  adjustmentNo: string; // e.g. EXD-2026-1234
+  adjustmentSessionId: string; // Idempotency guard preventing duplicate credits
+  customerId: string;
+  customerName: string;
+  subAccountId?: string;
+  subAccountName?: string;
+  publisherId?: string;
+  publisherName: string;
+  seriesId?: string;
+  seriesName?: string;
+  targetClass?: string;
+  productId?: string;
+  productTitle?: string;
+  fromDate: string; // YYYY-MM-DD
+  toDate: string; // YYYY-MM-DD
+  totalQuantity: number;
+  grossSaleAmount: number;
+  originalDiscountAmount: number;
+  originalNetSaleAmount: number;
+  extraDiscountPercent: number;
+  extraDiscountAmount: number;
+  totalDiscountAfterAdjustment: number;
+  finalNetSaleAmount: number;
+  previousCustomerBalance: number;
+  newCustomerBalance: number;
+  matchedInvoiceNos: string[];
+  allocations: CustomerExtraDiscountAllocation[];
+  adjustmentDate: string; // YYYY-MM-DD
+  ledgerEntryId?: string;
+  notes?: string;
+  createdByUserId: string;
+  createdByEmail: string;
+  createdAt: string;
+}

@@ -22,6 +22,7 @@ import {
   RefreshCw,
   Edit2,
   Package,
+  BarChart3,
 } from 'lucide-react';
 import { WhatsAppIcon } from '../common/WhatsAppIcon';
 import { Modal } from '../common/Modal';
@@ -70,6 +71,7 @@ import { getProductsPaginated } from '../../services/productService';
 import type { ProductDocument } from '../../types/database';
 import { EditDueDateModal } from '../sales/EditDueDateModal';
 import { CustomerBillModal } from './CustomerBillModal';
+import { CustomerExtraDiscountTab } from './CustomerExtraDiscountTab';
 import { formatCurrency, formatDate, formatDateTime12, getInvoiceBusinessDate } from '../../utils/formatters';
 import {
   doesSaleBelongToSubAccount,
@@ -101,7 +103,7 @@ export const CustomerDetailModal: React.FC<CustomerDetailModalProps> = ({
 }) => {
   const { isAdmin, currentUser } = useAuth();
   const { success: toastSuccess, error: toastError } = useToast();
-  const [activeTab, setActiveTab] = useState<'overview' | 'sub_accounts' | 'discounts' | 'invoices' | 'ledger'>('overview');
+  const [activeTab, setActiveTab] = useState<'overview' | 'sub_accounts' | 'discounts' | 'extra_discount' | 'invoices' | 'ledger'>('overview');
   const [discounts, setDiscounts] = useState<CustomerDiscountDocument[]>([]);
   const [ledgerEntries, setLedgerEntries] = useState<CustomerLedgerDocument[]>([]);
   const [invoices, setInvoices] = useState<CustomerInvoiceFifoItem[]>([]);
@@ -177,6 +179,7 @@ export const CustomerDetailModal: React.FC<CustomerDetailModalProps> = ({
       const syncSubList = (list?: CustomerSubAccount[]) =>
         (list || []).map((s) => (s.id === updatedSub.id ? updatedSub : s));
 
+      customer.subAccounts = syncSubList(customer.subAccounts);
       setLiveCustomer((prev) =>
         prev ? { ...prev, subAccounts: syncSubList(prev.subAccounts) } : prev
       );
@@ -808,8 +811,8 @@ export const CustomerDetailModal: React.FC<CustomerDetailModalProps> = ({
                     customer.type === 'wholesaler'
                       ? 'info'
                       : customer.type === 'marketshop'
-                      ? 'gold'
-                      : 'neutral'
+                        ? 'gold'
+                        : 'neutral'
                   }
                   size="sm"
                 >
@@ -833,13 +836,12 @@ export const CustomerDetailModal: React.FC<CustomerDetailModalProps> = ({
                 Khata Balance
               </span>
               <span
-                className={`font-mono text-base font-black ${
-                  currentBal > 0
+                className={`font-mono text-base font-black ${currentBal > 0
                     ? 'text-rose-700'
                     : currentBal < 0
-                    ? 'text-sky-700'
-                    : 'text-emerald-700'
-                }`}
+                      ? 'text-sky-700'
+                      : 'text-emerald-700'
+                  }`}
               >
                 {formatCurrency(currentBal)}
               </span>
@@ -856,15 +858,14 @@ export const CustomerDetailModal: React.FC<CustomerDetailModalProps> = ({
         </div>
 
         {/* Tab Selector */}
-        <div className="flex items-center gap-2 border-b border-slate-200 pb-2">
+        <div className="flex items-center flex-wrap gap-2 border-b border-slate-200 pb-2">
           <button
             type="button"
             onClick={() => setActiveTab('overview')}
-            className={`px-3 py-1.5 text-xs font-semibold rounded-lg transition ${
-              activeTab === 'overview'
+            className={`px-3 py-1.5 text-xs font-semibold rounded-lg transition ${activeTab === 'overview'
                 ? 'bg-[#071F49] text-white shadow-xs'
                 : 'text-slate-600 hover:text-slate-900 hover:bg-slate-100'
-            }`}
+              }`}
           >
             Profile & Terms
           </button>
@@ -872,11 +873,10 @@ export const CustomerDetailModal: React.FC<CustomerDetailModalProps> = ({
             <button
               type="button"
               onClick={() => setActiveTab('sub_accounts')}
-              className={`px-3 py-1.5 text-xs font-semibold rounded-lg transition flex items-center gap-1.5 ${
-                activeTab === 'sub_accounts'
+              className={`px-3 py-1.5 text-xs font-semibold rounded-lg transition flex items-center gap-1.5 ${activeTab === 'sub_accounts'
                   ? 'bg-[#071F49] text-white shadow-xs'
                   : 'text-slate-600 hover:text-slate-900 hover:bg-slate-100'
-              }`}
+                }`}
             >
               <Building2 className="w-3.5 h-3.5" />
               <span>Sub-Shops / Accounts ({customer.subAccounts?.length || 0})</span>
@@ -885,23 +885,32 @@ export const CustomerDetailModal: React.FC<CustomerDetailModalProps> = ({
           <button
             type="button"
             onClick={() => setActiveTab('discounts')}
-            className={`px-3 py-1.5 text-xs font-semibold rounded-lg transition flex items-center gap-1.5 ${
-              activeTab === 'discounts'
+            className={`px-3 py-1.5 text-xs font-semibold rounded-lg transition flex items-center gap-1.5 ${activeTab === 'discounts'
                 ? 'bg-[#071F49] text-white shadow-xs'
                 : 'text-slate-600 hover:text-slate-900 hover:bg-slate-100'
-            }`}
+              }`}
           >
             <Percent className="w-3.5 h-3.5" />
             <span>Product Discounts ({discounts.length})</span>
           </button>
           <button
             type="button"
-            onClick={() => setActiveTab('invoices')}
-            className={`px-3 py-1.5 text-xs font-semibold rounded-lg transition flex items-center gap-1.5 ${
-              activeTab === 'invoices'
+            onClick={() => setActiveTab('extra_discount')}
+            className={`px-3 py-1.5 text-xs font-semibold rounded-lg transition flex items-center gap-1.5 ${activeTab === 'extra_discount'
                 ? 'bg-[#071F49] text-white shadow-xs'
                 : 'text-slate-600 hover:text-slate-900 hover:bg-slate-100'
-            }`}
+              }`}
+          >
+            <BarChart3 className="w-3.5 h-3.5" />
+            <span>Sales &amp; Extra Discount</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setActiveTab('invoices')}
+            className={`px-3 py-1.5 text-xs font-semibold rounded-lg transition flex items-center gap-1.5 ${activeTab === 'invoices'
+                ? 'bg-[#071F49] text-white shadow-xs'
+                : 'text-slate-600 hover:text-slate-900 hover:bg-slate-100'
+              }`}
           >
             <Clock className="w-3.5 h-3.5" />
             <span>Outstanding Invoices ({invoices.filter((i) => i.remainingBalance > 0).length})</span>
@@ -909,11 +918,10 @@ export const CustomerDetailModal: React.FC<CustomerDetailModalProps> = ({
           <button
             type="button"
             onClick={() => setActiveTab('ledger')}
-            className={`px-3 py-1.5 text-xs font-semibold rounded-lg transition flex items-center gap-1.5 ${
-              activeTab === 'ledger'
+            className={`px-3 py-1.5 text-xs font-semibold rounded-lg transition flex items-center gap-1.5 ${activeTab === 'ledger'
                 ? 'bg-[#071F49] text-white shadow-xs'
                 : 'text-slate-600 hover:text-slate-900 hover:bg-slate-100'
-            }`}
+              }`}
           >
             <FileText className="w-3.5 h-3.5" />
             <span>Khata Ledger ({ledgerEntries.length})</span>
@@ -932,9 +940,8 @@ export const CustomerDetailModal: React.FC<CustomerDetailModalProps> = ({
                     Credit Limit Utilization
                   </span>
                   <span
-                    className={`font-mono ${
-                      isOverCreditLimit ? 'text-rose-600' : 'text-slate-700'
-                    }`}
+                    className={`font-mono ${isOverCreditLimit ? 'text-rose-600' : 'text-slate-700'
+                      }`}
                   >
                     {creditUsagePct}% ({formatCurrency(Math.max(0, currentBal))} /{' '}
                     {formatCurrency(creditLimit)})
@@ -942,13 +949,12 @@ export const CustomerDetailModal: React.FC<CustomerDetailModalProps> = ({
                 </div>
                 <div className="w-full bg-slate-200 rounded-full h-2 overflow-hidden">
                   <div
-                    className={`h-2 rounded-full transition-all duration-300 ${
-                      isOverCreditLimit
+                    className={`h-2 rounded-full transition-all duration-300 ${isOverCreditLimit
                         ? 'bg-rose-600'
                         : creditUsagePct > 80
-                        ? 'bg-amber-500'
-                        : 'bg-emerald-600'
-                    }`}
+                          ? 'bg-amber-500'
+                          : 'bg-emerald-600'
+                      }`}
                     style={{ width: `${Math.min(100, creditUsagePct)}%` }}
                   />
                 </div>
@@ -1299,6 +1305,14 @@ export const CustomerDetailModal: React.FC<CustomerDetailModalProps> = ({
           </div>
         )}
 
+        {/* TAB 2B: PRODUCT / SERIES SALES ANALYSIS & EXTRA DISCOUNT */}
+        {activeTab === 'extra_discount' && (
+          <CustomerExtraDiscountTab
+            customer={activeCustomer}
+            onAdjustmentApplied={loadCustomerDetails}
+          />
+        )}
+
         {/* TAB 2: CUSTOM PRODUCT DISCOUNTS */}
         {activeTab === 'discounts' && (
           <div className="space-y-3">
@@ -1392,44 +1406,40 @@ export const CustomerDetailModal: React.FC<CustomerDetailModalProps> = ({
                 <button
                   type="button"
                   onClick={() => setInvoiceFilter('all_outstanding')}
-                  className={`px-2.5 py-1 rounded-md transition ${
-                    invoiceFilter === 'all_outstanding'
+                  className={`px-2.5 py-1 rounded-md transition ${invoiceFilter === 'all_outstanding'
                       ? 'bg-white text-slate-900 font-bold shadow-xs'
                       : 'text-slate-600 hover:text-slate-900'
-                  }`}
+                    }`}
                 >
                   All Outstanding ({invoices.filter((i) => i.remainingBalance > 0).length})
                 </button>
                 <button
                   type="button"
                   onClick={() => setInvoiceFilter('due_soon')}
-                  className={`px-2.5 py-1 rounded-md transition ${
-                    invoiceFilter === 'due_soon'
+                  className={`px-2.5 py-1 rounded-md transition ${invoiceFilter === 'due_soon'
                       ? 'bg-amber-500 text-white font-bold shadow-xs'
                       : 'text-slate-600 hover:text-slate-900'
-                  }`}
+                    }`}
                 >
                   Due Soon ({invoices.filter((i) => i.remainingBalance > 0 && i.dueStatus === 'due_soon').length})
                 </button>
                 <button
                   type="button"
                   onClick={() => setInvoiceFilter('overdue')}
-                  className={`px-2.5 py-1 rounded-md transition ${
-                    invoiceFilter === 'overdue'
+                  className={`px-2.5 py-1 rounded-md transition ${invoiceFilter === 'overdue'
                       ? 'bg-red-600 text-white font-bold shadow-xs'
                       : 'text-slate-600 hover:text-slate-900'
-                  }`}
+                    }`}
                 >
                   Overdue ({invoices.filter((i) => i.remainingBalance > 0 && i.dueStatus === 'overdue').length})
                 </button>
                 <button
                   type="button"
                   onClick={() => setInvoiceFilter('paid')}
-                  className={`px-2.5 py-1 rounded-md transition ${
-                    invoiceFilter === 'paid'
+                  className={`px-2.5 py-1 rounded-md transition ${invoiceFilter === 'paid'
                       ? 'bg-emerald-600 text-white font-bold shadow-xs'
                       : 'text-slate-600 hover:text-slate-900'
-                  }`}
+                    }`}
                 >
                   Paid / Settled ({invoices.filter((i) => i.remainingBalance <= 0).length})
                 </button>
@@ -1811,16 +1821,16 @@ export const CustomerDetailModal: React.FC<CustomerDetailModalProps> = ({
           defaultMessageText={
             whatsAppMessageType === 'account_statement'
               ? buildAccountStatementWhatsAppMessage({
-                  customerName: customer.name,
-                  currentBalance: customer.currentBalance || 0,
-                  recentEntries: ledgerEntries,
-                })
+                customerName: customer.name,
+                currentBalance: customer.currentBalance || 0,
+                recentEntries: ledgerEntries,
+              })
               : selectedInvoiceForWhatsApp
-              ? buildInvoiceWhatsAppMessage({
+                ? buildInvoiceWhatsAppMessage({
                   sale: selectedInvoiceForWhatsApp,
                   customer,
                 })
-              : buildOutstandingBalanceWhatsAppMessage({
+                : buildOutstandingBalanceWhatsAppMessage({
                   customerName: customer.name,
                   currentBalance: customer.currentBalance || 0,
                   dueDate: invoices.find((i) => i.remainingBalance > 0 && i.sale.dueDate)?.sale.dueDate,
@@ -2359,11 +2369,10 @@ export const CustomerDetailModal: React.FC<CustomerDetailModalProps> = ({
                       setEditPaymentTreatment('add_to_khata');
                       setConfirmPaymentChange(false);
                     }}
-                    className={`px-3 py-1 rounded-md transition cursor-pointer ${
-                      editPaymentTreatment === 'add_to_khata'
+                    className={`px-3 py-1 rounded-md transition cursor-pointer ${editPaymentTreatment === 'add_to_khata'
                         ? 'bg-[#071F49] text-white shadow-xs'
                         : 'text-slate-600 hover:text-slate-900'
-                    }`}
+                      }`}
                   >
                     Add to Khata
                   </button>
@@ -2373,11 +2382,10 @@ export const CustomerDetailModal: React.FC<CustomerDetailModalProps> = ({
                       setEditPaymentTreatment('paid');
                       setConfirmPaymentChange(false);
                     }}
-                    className={`px-3 py-1 rounded-md transition cursor-pointer ${
-                      editPaymentTreatment === 'paid'
+                    className={`px-3 py-1 rounded-md transition cursor-pointer ${editPaymentTreatment === 'paid'
                         ? 'bg-emerald-600 text-white shadow-xs'
                         : 'text-slate-600 hover:text-slate-900'
-                    }`}
+                      }`}
                   >
                     Paid
                   </button>

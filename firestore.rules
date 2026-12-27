@@ -108,10 +108,15 @@ service cloud.firestore {
     }
 
     // -------------------------------------------------------------------------
-    // 10. CUSTOMER DISCOUNTS
+    // 10. CUSTOMER DISCOUNTS & EXTRA DISCOUNT ADJUSTMENTS
     // -------------------------------------------------------------------------
     match /customerDiscounts/{discountId} {
       allow read, write: if isStaff();
+    }
+
+    match /customerExtraDiscounts/{adjustmentId} {
+      allow read, create: if isStaff();
+      allow update, delete: if isStoreAdmin();
     }
 
     // -------------------------------------------------------------------------

@@ -17,7 +17,9 @@ import type {
   PurchaseDocument,
   PublisherDocument,
   StockBatchDocument,
+  CustomerExtraDiscountDocument,
 } from '../types/database';
+import { getExtraDiscountsInDateRange } from './customerExtraDiscountService';
 import {
   normalizePublisherName,
   detectFuzzyDuplicateWarnings,
@@ -191,6 +193,7 @@ export const getPublisherAnalyticsReport = async (
   const purchases: Array<PurchaseDocument> = [];
   const sales: Array<SaleDocument> = [];
   const returns: Array<SaleReturnDocument> = [];
+  let extraDiscounts: Array<CustomerExtraDiscountDocument> = [];
 
   // 1. Fetch all products (cursor paginated in batches of 500 to avoid truncation)
   try {
@@ -352,6 +355,9 @@ export const getPublisherAnalyticsReport = async (
     }
   }
 
+  // 7. Fetch all Customer Extra Discount Adjustments in the period
+  extraDiscounts = await getExtraDiscountsInDateRange(cleanStart, cleanEnd);
+
   const report = computePublisherAnalyticsReportData({
     products,
     publishers,
@@ -359,6 +365,7 @@ export const getPublisherAnalyticsReport = async (
     purchases,
     sales,
     returns,
+    extraDiscounts,
     startDate,
     endDate,
     periodLabel,

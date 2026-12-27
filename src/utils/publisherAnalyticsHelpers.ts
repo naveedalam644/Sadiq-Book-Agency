@@ -6,6 +6,7 @@ import type {
   PurchaseDocument,
   PublisherDocument,
   StockBatchDocument,
+  CustomerExtraDiscountDocument,
 } from '../types/database';
 import type {
   PublisherAnalyticsReport,
@@ -286,6 +287,7 @@ export const computePublisherAnalyticsReportData = (params: {
   purchases: Array<PurchaseDocument>;
   sales: Array<SaleDocument>;
   returns: Array<SaleReturnDocument>;
+  extraDiscounts?: Array<CustomerExtraDiscountDocument>;
   startDate: string;
   endDate: string;
   periodLabel?: string;
@@ -297,6 +299,7 @@ export const computePublisherAnalyticsReportData = (params: {
     purchases,
     sales,
     returns,
+    extraDiscounts = [],
     startDate,
     endDate,
     periodLabel = 'Custom Period',
@@ -323,6 +326,7 @@ export const computePublisherAnalyticsReportData = (params: {
     returnedQty: number;
     grossSales: number;
     returnAmount: number;
+    extraDiscountAmount: number;
     grossCogs: number;
     returnedCogs: number;
   }
@@ -338,6 +342,7 @@ export const computePublisherAnalyticsReportData = (params: {
     grossSales: number;
     returnedQty: number;
     returnAmount: number;
+    extraDiscountAmount: number;
     grossCogs: number;
     returnedCogs: number;
     productsMap: Map<string, ProductAgg>;
@@ -358,6 +363,7 @@ export const computePublisherAnalyticsReportData = (params: {
         grossSales: 0,
         returnedQty: 0,
         returnAmount: 0,
+        extraDiscountAmount: 0,
         grossCogs: 0,
         returnedCogs: 0,
         productsMap: new Map(),
@@ -458,6 +464,7 @@ export const computePublisherAnalyticsReportData = (params: {
         returnedQty: 0,
         grossSales: 0,
         returnAmount: 0,
+        extraDiscountAmount: 0,
         grossCogs: 0,
         returnedCogs: 0,
       });
@@ -566,6 +573,7 @@ export const computePublisherAnalyticsReportData = (params: {
           returnedQty: 0,
           grossSales: 0,
           returnAmount: 0,
+          extraDiscountAmount: 0,
           grossCogs: 0,
           returnedCogs: 0,
         });
@@ -628,6 +636,7 @@ export const computePublisherAnalyticsReportData = (params: {
           returnedQty: 0,
           grossSales: lineSales,
           returnAmount: 0,
+          extraDiscountAmount: 0,
           grossCogs: lineCogs,
           returnedCogs: 0,
         });
@@ -690,6 +699,7 @@ export const computePublisherAnalyticsReportData = (params: {
           returnedQty: qty,
           grossSales: 0,
           returnAmount: refundAmt,
+          extraDiscountAmount: 0,
           grossCogs: 0,
           returnedCogs: retLineCogs,
         });
@@ -698,6 +708,89 @@ export const computePublisherAnalyticsReportData = (params: {
         prodEntry.returnedQty += qty;
         prodEntry.returnAmount = roundMoney2(prodEntry.returnAmount + refundAmt);
         prodEntry.returnedCogs = roundMoney2(prodEntry.returnedCogs + retLineCogs);
+      }
+    }
+  }
+
+  // 4b. Aggregate Customer Extra Discount Adjustments cleanly onto matched Publishers, Series & Products
+  const seenExtraAdjIds = new Set<string>();
+  for (const adj of extraDiscounts) {
+    if (!adj) continue;
+    const adjKey = adj.id || adj.adjustmentSessionId || adj.adjustmentNo;
+    if (adjKey && seenExtraAdjIds.has(adjKey)) continue;
+    if (adjKey) seenExtraAdjIds.add(adjKey);
+
+    const allocations =
+      Array.isArray(adj.allocations) && adj.allocations.length > 0
+        ? adj.allocations
+        : [
+            {
+              productId: adj.productId || adj.adjustmentNo || adjKey || 'extra_disc',
+              productTitle: adj.productTitle || adj.seriesName || 'Extra Discount Adjustment',
+              sku: '',
+              publisherId: adj.publisherId,
+              publisherName: adj.publisherName,
+              seriesId: adj.seriesId,
+              seriesName: adj.seriesName || 'General / Standalone Books',
+              targetClass: adj.targetClass,
+              netQuantity: 0,
+              grossSaleAmount: 0,
+              originalDiscountAmount: 0,
+              netSaleAmount: 0,
+              extraDiscountAmount: adj.extraDiscountAmount,
+            },
+          ];
+
+    for (const alloc of allocations) {
+      const extraAmt = roundMoney2(Number(alloc.extraDiscountAmount) || 0);
+      if (extraAmt <= 0) continue;
+
+      const { pubName, prod } = resolveItemPublisher({
+        publisherName: alloc.publisherName || adj.publisherName,
+        publisherId: alloc.publisherId || adj.publisherId,
+        productId: alloc.productId,
+        sku: alloc.sku,
+      });
+
+      const b = getBucket(pubName);
+      b.extraDiscountAmount = roundMoney2(b.extraDiscountAmount + extraAmt);
+
+      const pId = alloc.productId || prod?.id || alloc.productTitle || 'extra_disc';
+      const sName =
+        (alloc.seriesName || adj.seriesName || prod?.seriesName || '').trim() ||
+        'General / Standalone Books';
+
+      if (!b.productsMap.has(pId)) {
+        b.productsMap.set(pId, {
+          productId: pId,
+          title: alloc.productTitle || prod?.title || pId,
+          sku: alloc.sku || prod?.sku || '',
+          seriesId: alloc.seriesId || adj.seriesId || prod?.seriesId,
+          seriesName: sName,
+          targetClass: alloc.targetClass || adj.targetClass || prod?.targetClass,
+          className: prod?.className,
+          classRank: getClassSortRank({
+            targetClass: alloc.targetClass || adj.targetClass || prod?.targetClass,
+            title: alloc.productTitle || prod?.title,
+          }),
+          costPrice: Number(prod?.costPrice) || 0,
+          retailPrice: Number(prod?.retailPrice) || 0,
+          stockOnHand: 0,
+          stockCostValue: 0,
+          stockRetailValue: 0,
+          purchasedQty: 0,
+          purchasedAmount: 0,
+          soldQty: 0,
+          returnedQty: 0,
+          grossSales: 0,
+          returnAmount: 0,
+          extraDiscountAmount: extraAmt,
+          grossCogs: 0,
+          returnedCogs: 0,
+        });
+      } else {
+        const prodEntry = b.productsMap.get(pId)!;
+        prodEntry.extraDiscountAmount = roundMoney2(prodEntry.extraDiscountAmount + extraAmt);
       }
     }
   }
@@ -722,19 +815,20 @@ export const computePublisherAnalyticsReportData = (params: {
       b.currentStockQty === 0 &&
       b.purchasedQty === 0 &&
       b.salesQty === 0 &&
-      b.returnedQty === 0
+      b.returnedQty === 0 &&
+      b.extraDiscountAmount === 0
     ) {
       continue;
     }
 
-    const netSales = roundMoney2(b.grossSales - b.returnAmount);
+    const netSales = roundMoney2(b.grossSales - b.returnAmount - b.extraDiscountAmount);
     const netCogs = roundMoney2(b.grossCogs - b.returnedCogs);
     const grossProfit = roundMoney2(netSales - netCogs);
     const margin = netSales > 0 ? Math.round((grossProfit / netSales) * 1000) / 10 : 0;
 
     const productMetricsList: PublisherProductDetailMetrics[] = Array.from(b.productsMap.values()).map((p) => {
       const netSold = p.soldQty - p.returnedQty;
-      const prodNetSales = roundMoney2(p.grossSales - p.returnAmount);
+      const prodNetSales = roundMoney2(p.grossSales - p.returnAmount - p.extraDiscountAmount);
       const prodNetCogs = roundMoney2(p.grossCogs - p.returnedCogs);
       const prodProfit = roundMoney2(prodNetSales - prodNetCogs);
       const prodMargin = prodNetSales > 0 ? Math.round((prodProfit / prodNetSales) * 1000) / 10 : 0;
@@ -806,7 +900,9 @@ export const computePublisherAnalyticsReportData = (params: {
       }
 
       const sNetSold = sSoldQty - sRetQty;
-      const sNetSales = roundMoney2(sGrossSales - sRetAmt);
+      const sNetSales = roundMoney2(
+        seriesProds.reduce((sum, sp) => sum + sp.netAmount, 0)
+      );
       const sNetCogs = roundMoney2(sCogs);
       const sProfit = roundMoney2(sNetSales - sNetCogs);
       const sMargin = sNetSales > 0 ? Math.round((sProfit / sNetSales) * 1000) / 10 : 0;

@@ -57,6 +57,7 @@ export interface SalesReportFilters {
 export interface SalesReportSummary {
   totalGrossSales: number;
   totalSalesReturns: number;
+  totalExtraDiscounts?: number;
   netSales: number;
   totalCashSales: number;
   totalCreditSales: number;
@@ -74,6 +75,7 @@ export interface DailySalesBreakdown {
   invoiceCount: number;
   grossSales: number;
   returnsAmount: number;
+  extraDiscountAmount?: number;
   netSales: number;
   cashReceived: number;
   creditAdded: number;
@@ -220,6 +222,7 @@ export interface ProfitLossSummary {
   // Revenue
   grossSales: number;
   salesReturns: number;
+  extraSalesDiscounts?: number;
   netSales: number;
 
   // Cost of Goods Sold
@@ -256,6 +259,7 @@ export interface DailyProfitLossBreakdown {
   date: string; // YYYY-MM-DD
   grossSales: number;
   salesReturns: number;
+  extraSalesDiscounts?: number;
   netSales: number;
   grossCOGS: number;
   returnedCOGS: number;
@@ -545,6 +549,7 @@ export interface FullAccountingReconciliationSummary {
   // Sales
   grossSales: number;
   salesReturns: number;
+  extraSalesDiscounts?: number;
   netSales: number;
 
   // P&L
