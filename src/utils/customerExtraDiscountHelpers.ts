@@ -1,5 +1,6 @@
 import type {
   CustomerExtraDiscountAllocation,
+  CustomerExtraDiscountDocument,
   ProductDocument,
   SaleDocument,
   SaleItem,
@@ -556,6 +557,202 @@ export const computeExtraDiscountSummary = (params: {
   return {
     extraDiscountPercent: pct,
     extraDiscountAmount,
+    originalDiscountAmount: origDisc,
+    totalDiscountAfterAdjustment,
+    originalNetSaleAmount: origNet,
+    finalNetSaleAmount,
+  };
+};
+
+export interface ResolvePrintExtraDiscountParams {
+  analysis: CustomerSalesAnalysisResult;
+  filters: CustomerSalesAnalysisFilter;
+  historyList: readonly CustomerExtraDiscountDocument[];
+  pendingInputPercent?: number;
+}
+
+const isActiveFilterSet = (val?: string): val is string =>
+  Boolean(val && val.trim() !== '' && val !== 'all');
+
+const normalizeScopeStr = (val?: string): string =>
+  (val || '').trim().toLowerCase().replace(/\s+/g, ' ');
+
+const matchesDocumentLevelScope = (
+  adj: CustomerExtraDiscountDocument,
+  filters: CustomerSalesAnalysisFilter
+): boolean => {
+  if (isActiveFilterSet(filters.publisherId) || isActiveFilterSet(filters.publisherName)) {
+    const pubIdMatch =
+      isActiveFilterSet(filters.publisherId) &&
+      adj.publisherId &&
+      adj.publisherId === filters.publisherId;
+    const pubNameMatch =
+      isActiveFilterSet(filters.publisherName) &&
+      adj.publisherName &&
+      normalizePublisherName(adj.publisherName) === normalizePublisherName(filters.publisherName);
+    if (!pubIdMatch && !pubNameMatch) return false;
+  }
+
+  if (isActiveFilterSet(filters.seriesId) || isActiveFilterSet(filters.seriesName)) {
+    if (isActiveFilterSet(adj.seriesId) || isActiveFilterSet(adj.seriesName)) {
+      const serIdMatch =
+        isActiveFilterSet(filters.seriesId) &&
+        adj.seriesId &&
+        adj.seriesId === filters.seriesId;
+      const serNameMatch =
+        isActiveFilterSet(filters.seriesName) &&
+        adj.seriesName &&
+        normalizeScopeStr(adj.seriesName) === normalizeScopeStr(filters.seriesName);
+      if (!serIdMatch && !serNameMatch) return false;
+    }
+  }
+
+  if (isActiveFilterSet(filters.targetClass) && isActiveFilterSet(adj.targetClass)) {
+    if (normalizeScopeStr(adj.targetClass) !== normalizeScopeStr(filters.targetClass)) {
+      return false;
+    }
+  }
+
+  if (isActiveFilterSet(filters.productId) && isActiveFilterSet(adj.productId)) {
+    if (adj.productId !== filters.productId) {
+      return false;
+    }
+  }
+
+  return true;
+};
+
+/**
+ * Resolves the authoritative Extra Discount summary for printing Customer Product/Series
+ * Sales Analysis by combining saved `customerExtraDiscounts` adjustment records that match the
+ * active date range, invoices, and Publisher/Series/Class/Product scope, while preserving
+ * live preview when an unsaved percentage is typed before saving.
+ */
+export const resolvePrintExtraDiscountSummary = (
+  params: ResolvePrintExtraDiscountParams
+): ExtraDiscountCalculationSummary => {
+  const { analysis, filters, historyList, pendingInputPercent = 0 } = params;
+  const origNet = Math.max(0, roundMoney2(analysis.netSaleAmount));
+  const origDisc = Math.max(0, roundMoney2(analysis.originalDiscountAmount));
+  const pendingPct = Math.max(0, Math.min(100, Number(pendingInputPercent) || 0));
+
+  if (origNet <= 0 || analysis.totalQuantitySold <= 0) {
+    return computeExtraDiscountSummary({
+      netSaleAmount: origNet,
+      originalDiscountAmount: origDisc,
+      extraDiscountPercent: 0,
+    });
+  }
+
+  const activeProductIds = new Set(
+    analysis.productLines.map((line) => line.productId).filter(Boolean)
+  );
+  const matchedInvoiceSet = new Set(analysis.matchedInvoiceNos || []);
+  const seenAdjKeys = new Set<string>();
+
+  const matchedDocs: Array<{
+    doc: CustomerExtraDiscountDocument;
+    amount: number;
+  }> = [];
+
+  for (const adj of historyList || []) {
+    const dedupKey = adj.id || adj.adjustmentNo || adj.adjustmentSessionId;
+    if (dedupKey) {
+      if (seenAdjKeys.has(dedupKey)) continue;
+      seenAdjKeys.add(dedupKey);
+    }
+
+    // Sub-account isolation: when viewing a specific sub-shop, include only its adjustments
+    if (isActiveFilterSet(filters.subAccountId)) {
+      if (adj.subAccountId !== filters.subAccountId) continue;
+    }
+
+    // Date period overlap check (`[adj.fromDate, adj.toDate]` must intersect `[filters.fromDate, filters.toDate]`)
+    if (filters.fromDate && adj.toDate && adj.toDate < filters.fromDate) continue;
+    if (filters.toDate && adj.fromDate && adj.fromDate > filters.toDate) continue;
+
+    // Require invoice overlap whenever both records track matched invoice numbers
+    if (
+      Array.isArray(adj.matchedInvoiceNos) &&
+      adj.matchedInvoiceNos.length > 0 &&
+      matchedInvoiceSet.size > 0
+    ) {
+      const hasInvoiceOverlap = adj.matchedInvoiceNos.some((invNo) =>
+        matchedInvoiceSet.has(invNo)
+      );
+      if (!hasInvoiceOverlap) continue;
+    }
+
+    // Attribute extra discount strictly within the currently filtered product/series scope
+    let scopedExtraAmt = 0;
+    if (Array.isArray(adj.allocations) && adj.allocations.length > 0) {
+      const matchingAllocs = adj.allocations.filter((alloc) => {
+        if (alloc.productId && activeProductIds.size > 0) {
+          return activeProductIds.has(alloc.productId);
+        }
+        return false;
+      });
+
+      if (matchingAllocs.length > 0) {
+        scopedExtraAmt = roundMoney2(
+          matchingAllocs.reduce((sum, a) => sum + Math.max(0, Number(a.extraDiscountAmount) || 0), 0)
+        );
+      }
+    } else if (matchesDocumentLevelScope(adj, filters)) {
+      scopedExtraAmt = Math.max(0, roundMoney2(Number(adj.extraDiscountAmount) || 0));
+    }
+
+    if (scopedExtraAmt > 0) {
+      matchedDocs.push({ doc: adj, amount: scopedExtraAmt });
+    }
+  }
+
+  const totalSavedAmountRaw = roundMoney2(
+    matchedDocs.reduce((sum, entry) => sum + entry.amount, 0)
+  );
+  const savedExtraAmount = Math.min(origNet, totalSavedAmountRaw);
+
+  // If no saved adjustment applies to the current scope/date range, use live preview input (or 0)
+  if (savedExtraAmount <= 0) {
+    return computeExtraDiscountSummary({
+      netSaleAmount: origNet,
+      originalDiscountAmount: origDisc,
+      extraDiscountPercent: pendingPct,
+    });
+  }
+
+  // Combine saved adjustments + optional unsaved preview discount on remaining net
+  const remainingNetAfterSaved = Math.max(0, roundMoney2(origNet - savedExtraAmount));
+  const pendingPreviewAmt =
+    pendingPct > 0 ? roundMoney2(remainingNetAfterSaved * (pendingPct / 100)) : 0;
+
+  const finalExtraDiscountAmount = Math.min(
+    origNet,
+    roundMoney2(savedExtraAmount + pendingPreviewAmt)
+  );
+
+  let effectiveExtraPercent: number;
+  if (
+    pendingPct <= 0 &&
+    matchedDocs.length === 1 &&
+    Math.abs(savedExtraAmount - (Number(matchedDocs[0].doc.extraDiscountAmount) || 0)) <= 0.01 &&
+    Math.abs(origNet - (Number(matchedDocs[0].doc.originalNetSaleAmount) || 0)) <= 0.01
+  ) {
+    // Preserve exact percentage entered when the printed scope matches the saved adjustment 1-to-1
+    effectiveExtraPercent = Number(matchedDocs[0].doc.extraDiscountPercent) || 0;
+  } else {
+    effectiveExtraPercent =
+      origNet > 0
+        ? Math.round((finalExtraDiscountAmount / origNet) * 10000) / 100
+        : 0;
+  }
+
+  const totalDiscountAfterAdjustment = roundMoney2(origDisc + finalExtraDiscountAmount);
+  const finalNetSaleAmount = Math.max(0, roundMoney2(origNet - finalExtraDiscountAmount));
+
+  return {
+    extraDiscountPercent: effectiveExtraPercent,
+    extraDiscountAmount: finalExtraDiscountAmount,
     originalDiscountAmount: origDisc,
     totalDiscountAfterAdjustment,
     originalNetSaleAmount: origNet,

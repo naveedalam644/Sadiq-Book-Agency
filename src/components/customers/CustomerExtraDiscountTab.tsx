@@ -34,6 +34,7 @@ import {
   buildCustomerSalesAnalysisPrintHtml,
   buildSeriesSummaryFromProductLines,
   computeExtraDiscountSummary,
+  resolvePrintExtraDiscountSummary,
 } from '../../utils/customerExtraDiscountHelpers';
 import {
   getRelevantClassesForInventoryScope,
@@ -340,6 +341,23 @@ export const CustomerExtraDiscountTab: React.FC<CustomerExtraDiscountTabProps> =
       .filter(([, isOpen]) => isOpen)
       .map(([name]) => name);
 
+    const printDiscountSummary = resolvePrintExtraDiscountSummary({
+      analysis,
+      filters: {
+        fromDate,
+        toDate,
+        publisherId: selectedPublisherId,
+        publisherName: selectedPublisherObj?.name,
+        seriesId: selectedSeriesId,
+        seriesName: selectedSeriesObj?.name,
+        targetClass: selectedClass,
+        productId: selectedProductId,
+        subAccountId: selectedSubAccountId,
+      },
+      historyList,
+      pendingInputPercent: pctNum,
+    });
+
     const html = buildCustomerSalesAnalysisPrintHtml({
       customerName: customer.shopName || customer.name,
       publisherName: resolvedScopePublisherName,
@@ -350,7 +368,7 @@ export const CustomerExtraDiscountTab: React.FC<CustomerExtraDiscountTabProps> =
       toDate: formatDate(toDate),
       printedAtLabel: formatDateTime12(new Date().toISOString()),
       analysis,
-      discountSummary: discountCalc,
+      discountSummary: printDiscountSummary,
       isPublisherOnlySummaryMode,
       seriesRows: seriesSummaryRows,
       expandedSeriesNames: expandedNames,
