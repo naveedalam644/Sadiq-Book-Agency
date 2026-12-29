@@ -40,7 +40,13 @@ export const AppLayout: React.FC = () => {
   };
 
   return (
-    <div className="min-h-screen bg-[#F4F7FB] flex overflow-x-hidden">
+    <div
+      className={
+        isPos
+          ? 'h-dvh lg:h-screen overflow-hidden bg-[#F4F7FB] flex overflow-x-hidden'
+          : 'min-h-screen bg-[#F4F7FB] flex overflow-x-hidden'
+      }
+    >
       {/* Desktop Sidebar */}
       <div className="hidden lg:block lg:shrink-0">
         <Sidebar
@@ -57,7 +63,7 @@ export const AppLayout: React.FC = () => {
 
       {/* Main Content Area */}
       <div
-        className={`flex-1 flex flex-col min-w-0 transition-[padding-left] duration-300 ease-in-out ${
+        className={`flex-1 flex flex-col min-w-0 ${isPos ? 'min-h-0 ' : ''}transition-[padding-left] duration-300 ease-in-out ${
           isSidebarCollapsed ? 'lg:pl-0' : 'lg:pl-64'
         }`}
       >
@@ -94,7 +100,7 @@ export const AppLayout: React.FC = () => {
         <main
           className={
             isPos
-              ? 'flex-1 w-full p-1 sm:p-2 lg:p-3 flex flex-col overflow-hidden'
+              ? 'flex-1 min-h-0 w-full p-0 flex flex-col overflow-hidden'
               : 'flex-1 p-3 sm:p-5 lg:p-8 max-w-7xl w-full mx-auto'
           }
         >

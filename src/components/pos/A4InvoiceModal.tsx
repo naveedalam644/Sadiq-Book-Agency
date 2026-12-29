@@ -12,6 +12,7 @@ import { buildInvoiceWhatsAppMessage } from '../../utils/whatsappTemplates';
 import { getCustomerById } from '../../services/customerService';
 import { downloadInvoicePdf, formatInvoicePdfFilename } from '../../utils/invoicePdfGenerator';
 import { generateInvoiceQrDataUrl } from '../../utils/qrCodeHelper';
+import { getSaleTerminalLabel } from '../../utils/posTerminalHelpers';
 
 const PRINTER_STORAGE_KEY = 'sba_pos_printer_type';
 
@@ -112,6 +113,7 @@ export const A4InvoiceModal: React.FC<A4InvoiceModalProps> = ({
   });
   const totalQuantity = sale.items.reduce((sum, item) => sum + (Number(item.quantity) || 0), 0);
   const formattedInvoiceNo = formatInvoiceDisplay(sale.invoiceNo);
+  const terminalLabel = getSaleTerminalLabel(sale);
   const showItemDiscountCol = shouldShowItemDiscountPercentage(sale);
 
   const modalContent = (
@@ -127,7 +129,9 @@ export const A4InvoiceModal: React.FC<A4InvoiceModalProps> = ({
                 Bill & Invoice Printing
               </h3>
               <p className="text-[11px] text-slate-300">
-                {formattedInvoiceNo} • {isCreditSale ? 'Credit Bill (Khata)' : 'Cash Memo'}
+                {formattedInvoiceNo}
+                {terminalLabel ? ` • ${terminalLabel}` : ''} •{' '}
+                {isCreditSale ? 'Credit Bill (Khata)' : 'Cash Memo'}
               </p>
             </div>
           </div>
@@ -256,6 +260,12 @@ export const A4InvoiceModal: React.FC<A4InvoiceModalProps> = ({
                   <span className="font-bold">Bill No:</span>
                   <span className="font-black font-mono">{formattedInvoiceNo}</span>
                 </div>
+                {terminalLabel && (
+                  <div className="flex justify-between">
+                    <span className="font-bold">Terminal:</span>
+                    <span className="font-black font-mono">{terminalLabel}</span>
+                  </div>
+                )}
                 <div className="flex justify-between">
                   <span className="font-bold">Date:</span>
                   <span className="font-bold">{formatSaleHistoryLocalDateTime(sale)}</span>
@@ -577,6 +587,12 @@ export const A4InvoiceModal: React.FC<A4InvoiceModalProps> = ({
                         {formattedInvoiceNo}
                       </span>
                     </div>
+                    {terminalLabel && (
+                      <div className="flex justify-between items-center">
+                        <span className="font-bold text-slate-700">Terminal:</span>
+                        <span className="font-mono font-semibold text-black">{terminalLabel}</span>
+                      </div>
+                    )}
                     <div className="flex justify-between items-center">
                       <span className="font-bold text-slate-700">Date:</span>
                       <span className="font-mono text-black">{formatSaleHistoryLocalDateTime(sale)}</span>

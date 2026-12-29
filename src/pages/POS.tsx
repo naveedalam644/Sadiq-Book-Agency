@@ -28,6 +28,9 @@ import {
   Building2,
   Eye,
   EyeOff,
+  Monitor,
+  CheckCircle2,
+  KeyRound,
 } from 'lucide-react';
 import { Modal } from '../components/common/Modal';
 import { Input } from '../components/common/Input';
@@ -35,6 +38,7 @@ import { Button } from '../components/common/Button';
 import { addCustomerSubAccount } from '../services/customerService';
 import { WhatsAppIcon } from '../components/common/WhatsAppIcon';
 import { useAuth } from '../hooks/useAuth';
+import { useAdminLock } from '../contexts/AdminLockContext';
 import { usePOSCart } from '../hooks/usePOSCart';
 import {
   searchProductBySku,
@@ -74,6 +78,12 @@ import {
   sortSubAccountsAlphabetically,
   buildCompactBookMetadataValues,
 } from '../utils/posImprovementsHelpers';
+import {
+  POS_TERMINALS,
+  getStoredPosTerminal,
+  setStoredPosTerminal,
+  type PosTerminalId,
+} from '../utils/posTerminalHelpers';
 import { useToast } from '../hooks/useToast';
 import type {
   CustomerDocument,
@@ -89,9 +99,13 @@ import type {
 const COMMON_SHEET_PRESETS = ['40', '60', '80', '100', '120', '160', '200', '240', '300'];
 const COMMON_SIZE_PRESETS = ['A4', 'A5', 'Foolscap', 'Large', 'Small', 'Executive', 'B5'];
 
-export const POS: React.FC = () => {
+interface POSRegisterProps {
+  terminalId: PosTerminalId;
+  onOpenTerminalConfig: () => void;
+}
+
+const POSRegister: React.FC<POSRegisterProps> = ({ terminalId, onOpenTerminalConfig }) => {
   const { currentUser, firebaseUser } = useAuth();
-  const terminalId = 'T1';
 
   // 1. Core POS Cart Hook
   const {
@@ -1130,13 +1144,23 @@ export const POS: React.FC = () => {
   };
 
   return (
-    <div className="flex flex-col h-[calc(100vh-4.5rem)] bg-slate-100 overflow-hidden font-sans">
+    <div className="flex-1 flex flex-col w-full h-full min-h-0 bg-slate-100 overflow-hidden font-sans">
       {/* Top Banner: Terminal ID, Cashier Info, Web Locks Status */}
-      <div className="bg-[#071F49] text-white px-4 py-2 flex flex-wrap items-center justify-between border-b border-[#0E2E70] shrink-0 text-xs shadow-md">
-        <div className="flex items-center gap-3">
+      <div className="bg-[#071F49] text-white px-3 sm:px-4 py-1.5 flex flex-wrap items-center justify-between gap-2 border-b border-[#0E2E70] shrink-0 text-xs shadow-md">
+        <div className="flex items-center gap-2 sm:gap-3 flex-wrap">
           <div className="flex items-center gap-1.5 font-bold tracking-wide">
             <span className="w-2.5 h-2.5 rounded-full bg-[#F5B51B] animate-pulse" />
             <span>TERMINAL: {terminalId}</span>
+            <button
+              type="button"
+              onClick={onOpenTerminalConfig}
+              aria-label="Configure POS Terminal"
+              title="Assign this device to Terminal 1 (T1) or Terminal 2 (T2) — Authorized Admin only"
+              className="ml-1 inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-white/10 hover:bg-[#F5B51B] text-slate-200 hover:text-[#071F49] border border-white/15 hover:border-[#F5B51B] text-[10.5px] font-bold transition-colors cursor-pointer"
+            >
+              <Monitor className="w-3 h-3 shrink-0" />
+              <span>Switch</span>
+            </button>
           </div>
           <span className="text-slate-400">|</span>
           <div className="text-slate-300">
@@ -1646,7 +1670,7 @@ export const POS: React.FC = () => {
         </div>
 
         {/* Right Column: Active POS Cart, Customer Pricing Terms, and Checkout */}
-        <div className={`w-full lg:w-[510px] xl:w-[550px] 2xl:w-[600px] bg-slate-50 flex flex-col h-full min-h-0 border-t lg:border-t-0 border-slate-200 shadow-lg ${mobileTab === 'cart' ? 'flex' : 'hidden lg:flex'}`}>
+        <div className={`w-full lg:w-[440px] xl:w-[530px] 2xl:w-[600px] bg-slate-50 flex flex-col h-full min-h-0 border-t lg:border-t-0 border-slate-200 shadow-lg ${mobileTab === 'cart' ? 'flex' : 'hidden lg:flex'}`}>
           {/* Mobile Back Button to Catalog */}
           <div className="lg:hidden flex items-center justify-between px-3 py-1.5 bg-slate-200 border-b border-slate-300 text-xs shrink-0">
             <button
@@ -2725,5 +2749,187 @@ export const POS: React.FC = () => {
         </Modal>
       )}
     </div>
+  );
+};
+
+export const POS: React.FC = () => {
+  const { isSessionUnlocked, unlockWithFirebasePassword } = useAdminLock();
+  const { success: showToastSuccess } = useToast();
+
+  const [terminalId, setTerminalId] = useState<PosTerminalId>(() => getStoredPosTerminal());
+  const [isTerminalModalOpen, setIsTerminalModalOpen] = useState(false);
+  const [pendingTerminalSelection, setPendingTerminalSelection] = useState<PosTerminalId>(terminalId);
+  const [adminPasswordAttempt, setAdminPasswordAttempt] = useState('');
+  const [showAdminPassword, setShowAdminPassword] = useState(false);
+  const [terminalAuthError, setTerminalAuthError] = useState<string | null>(null);
+  const [isVerifyingTerminalAuth, setIsVerifyingTerminalAuth] = useState(false);
+
+  const handleOpenTerminalConfig = useCallback(() => {
+    setPendingTerminalSelection(terminalId);
+    setAdminPasswordAttempt('');
+    setShowAdminPassword(false);
+    setTerminalAuthError(null);
+    setIsTerminalModalOpen(true);
+  }, [terminalId]);
+
+  const handleApplyTerminalAssignment = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setTerminalAuthError(null);
+
+    if (!isSessionUnlocked) {
+      const trimmed = adminPasswordAttempt.trim();
+      if (!trimmed) {
+        setTerminalAuthError('Admin password is required to assign or switch POS terminals.');
+        return;
+      }
+
+      setIsVerifyingTerminalAuth(true);
+      try {
+        const res = await unlockWithFirebasePassword(trimmed);
+        if (!res.success) {
+          setTerminalAuthError(res.error || 'Incorrect Admin password.');
+          return;
+        }
+      } catch (err: unknown) {
+        const msg = err instanceof Error ? err.message : 'Authorization failed.';
+        setTerminalAuthError(msg);
+        return;
+      } finally {
+        setIsVerifyingTerminalAuth(false);
+      }
+    }
+
+    const saved = setStoredPosTerminal(pendingTerminalSelection);
+    setTerminalId(saved);
+    setIsTerminalModalOpen(false);
+    setAdminPasswordAttempt('');
+    showToastSuccess(`This device is now assigned to ${saved === 'T1' ? 'Terminal 1 (T1)' : 'Terminal 2 (T2)'}.`);
+  };
+
+  return (
+    <>
+      <POSRegister
+        key={terminalId}
+        terminalId={terminalId}
+        onOpenTerminalConfig={handleOpenTerminalConfig}
+      />
+
+      <Modal
+        isOpen={isTerminalModalOpen}
+        onClose={() => {
+          if (!isVerifyingTerminalAuth) {
+            setIsTerminalModalOpen(false);
+          }
+        }}
+        title="POS Terminal Configuration"
+        description="Assign this laptop to Terminal 1 (T1) or Terminal 2 (T2). Saved persistently per device."
+        size="md"
+      >
+        <form onSubmit={handleApplyTerminalAssignment} className="space-y-4">
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            {POS_TERMINALS.map((term) => {
+              const isSelected = pendingTerminalSelection === term.id;
+              const isCurrent = terminalId === term.id;
+              return (
+                <button
+                  key={term.id}
+                  type="button"
+                  onClick={() => {
+                    setPendingTerminalSelection(term.id);
+                    setTerminalAuthError(null);
+                  }}
+                  className={`text-left p-3.5 rounded-xl border-2 transition-all cursor-pointer ${
+                    isSelected
+                      ? 'border-[#071F49] bg-blue-50/70 shadow-sm'
+                      : 'border-slate-200 bg-white hover:border-slate-300'
+                  }`}
+                >
+                  <div className="flex items-center justify-between gap-2 mb-1">
+                    <span className="inline-flex items-center gap-1.5 text-sm font-black text-[#071F49]">
+                      <Monitor className="w-4 h-4 text-[#071F49]" />
+                      {term.label} ({term.shortLabel})
+                    </span>
+                    {isSelected && <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />}
+                  </div>
+                  <p className="text-[11px] text-slate-600">{term.description}</p>
+                  {isCurrent && (
+                    <span className="inline-block mt-2 px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-800 text-[10px] font-bold uppercase tracking-wide">
+                      Active on this device
+                    </span>
+                  )}
+                </button>
+              );
+            })}
+          </div>
+
+          <div className="p-3 rounded-xl bg-slate-50 border border-slate-200 text-[11.5px] text-slate-700 space-y-1">
+            <div className="font-bold text-slate-900">Independent Terminal Isolation</div>
+            <p>
+              Terminal 1 (T1) and Terminal 2 (T2) maintain separate carts, held bills, and checkout
+              sessions while sharing live inventory, FIFO stock, Khata, and invoice numbering.
+            </p>
+          </div>
+
+          {!isSessionUnlocked && (
+            <div className="p-3 rounded-xl bg-amber-50 border border-amber-200 space-y-2">
+              <div className="flex items-center gap-1.5 text-xs font-bold text-amber-900">
+                <KeyRound className="w-4 h-4 text-amber-700 shrink-0" />
+                <span>Admin Authorization Required</span>
+              </div>
+              <p className="text-[11px] text-amber-800">
+                Enter Admin Password / PIN to confirm terminal assignment and prevent accidental switching.
+              </p>
+              <div className="relative">
+                <input
+                  type={showAdminPassword ? 'text' : 'password'}
+                  value={adminPasswordAttempt}
+                  onChange={(e) => {
+                    setAdminPasswordAttempt(e.target.value);
+                    setTerminalAuthError(null);
+                  }}
+                  placeholder="Enter Admin Password"
+                  autoComplete="current-password"
+                  className="w-full pr-9 pl-3 py-2 text-xs bg-white border border-amber-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#071F49] text-slate-900"
+                />
+                <button
+                  type="button"
+                  onClick={() => setShowAdminPassword((prev) => !prev)}
+                  className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700 cursor-pointer"
+                  aria-label={showAdminPassword ? 'Hide password' : 'Show password'}
+                >
+                  {showAdminPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                </button>
+              </div>
+            </div>
+          )}
+
+          {terminalAuthError && (
+            <div className="p-2.5 rounded-lg bg-rose-50 border border-rose-200 text-xs font-semibold text-rose-700">
+              {terminalAuthError}
+            </div>
+          )}
+
+          <div className="flex items-center justify-end gap-2 pt-2 border-t border-slate-200">
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              disabled={isVerifyingTerminalAuth}
+              onClick={() => setIsTerminalModalOpen(false)}
+            >
+              Cancel
+            </Button>
+            <Button
+              type="submit"
+              variant="gold"
+              size="sm"
+              isLoading={isVerifyingTerminalAuth}
+            >
+              Save &amp; Activate {pendingTerminalSelection}
+            </Button>
+          </div>
+        </form>
+      </Modal>
+    </>
   );
 };

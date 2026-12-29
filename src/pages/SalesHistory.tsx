@@ -41,6 +41,7 @@ import { buildInvoiceWhatsAppMessage, buildSalesReturnWhatsAppMessage } from '..
 import { compareSalesNewestFirst, formatDateTime12, formatInvoiceDisplay } from '../utils/formatters';
 import { formatSaleHistoryLocalDateTime, isSaleUnpaidStatus } from '../utils/saleHistoryHelpers';
 import { shouldShowItemDiscountPercentage, formatSaleItemDiscountPercent } from '../utils/invoiceDiscountDisplay';
+import { getSaleTerminalLabel } from '../utils/posTerminalHelpers';
 import { useAuth } from '../hooks/useAuth';
 
 export const SalesHistory: React.FC = () => {
@@ -81,6 +82,9 @@ export const SalesHistory: React.FC = () => {
   const [returnReason, setReturnReason] = useState('');
   const [refundMethod, setRefundMethod] = useState<'cash' | 'credit_deduction'>('cash');
   const [isProcessingReturn, setIsProcessingReturn] = useState(false);
+  const [returnSessionKey, setReturnSessionKey] = useState<string>(() =>
+    Math.random().toString(16).slice(2, 10).toUpperCase()
+  );
   const [returnError, setReturnError] = useState<string | null>(null);
   const [returnSuccessMessage, setReturnSuccessMessage] = useState<string | null>(null);
   const [latestProcessedReturn, setLatestProcessedReturn] = useState<{
@@ -252,6 +256,7 @@ export const SalesHistory: React.FC = () => {
     setReturnSuccessMessage(null);
     setLatestProcessedReturn(null);
     setReturnReason('');
+    setReturnSessionKey(Math.random().toString(16).slice(2, 10).toUpperCase());
     // For registered customers with account, allow Khata adjustment or Cash
     setRefundMethod(sale.customerId ? 'credit_deduction' : 'cash');
 
@@ -310,7 +315,7 @@ export const SalesHistory: React.FC = () => {
 
   const handleReturnSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!returnSale) return;
+    if (!returnSale || isProcessingReturn) return;
     setReturnError(null);
 
     const activeItems = Object.entries(returnQuantities).filter(([, qty]) => qty > 0);
@@ -339,6 +344,7 @@ export const SalesHistory: React.FC = () => {
           items: returnItems,
           refundMethod,
           reason: returnReason.trim() || 'Customer return',
+          idempotencyKey: returnSessionKey,
         },
         currentUser?.uid || 'cashier',
         currentUser?.email || 'cashier@sadiqbookagency.com'
@@ -518,12 +524,20 @@ export const SalesHistory: React.FC = () => {
                        return rQty >= it.quantity;
                      }));
                   const isPartialReturn = hasReturn && !isFullReturn;
+                  const terminalLabel = getSaleTerminalLabel(sale);
 
                   return (
                     <tr key={sale.id} className="hover:bg-slate-50/80 transition-colors">
                       <td className="py-3 px-4 font-mono font-bold text-slate-900">
                         <div className="flex flex-col items-start gap-1">
-                          <span>{formatInvoiceDisplay(sale.invoiceNo)}</span>
+                          <div className="flex items-center gap-1.5 flex-wrap">
+                            <span>{formatInvoiceDisplay(sale.invoiceNo)}</span>
+                            {terminalLabel && (
+                              <span className="text-[10px] font-medium text-slate-500 bg-slate-100 border border-slate-200 px-1.5 py-0.5 rounded leading-none">
+                                {terminalLabel}
+                              </span>
+                            )}
+                          </div>
                           {isFullReturn && (
                             <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded text-[9px] font-black uppercase tracking-wider bg-rose-100 text-rose-800 border border-rose-300 shadow-2xs">
                               <RotateCcw className="w-2.5 h-2.5 text-rose-600 shrink-0" />
@@ -551,7 +565,7 @@ export const SalesHistory: React.FC = () => {
                         )}
                       </td>
                       <td className="py-3 px-4 text-slate-500 font-mono">
-                        {sale.terminalId || 'T1'}
+                        {terminalLabel || '—'}
                       </td>
                       <td className="py-3 px-4 text-right font-medium text-slate-700">
                         {sale.items.length}
@@ -708,7 +722,10 @@ export const SalesHistory: React.FC = () => {
             <div className="px-6 py-4 bg-[#071F49] text-white flex items-center justify-between">
               <div>
                 <h3 className="font-bold text-base">Invoice Details</h3>
-                <p className="text-xs text-slate-300 font-mono">{formatInvoiceDisplay(selectedSale.invoiceNo)}</p>
+                <p className="text-xs text-slate-300 font-mono">
+                  {formatInvoiceDisplay(selectedSale.invoiceNo)}
+                  {getSaleTerminalLabel(selectedSale) ? ` • ${getSaleTerminalLabel(selectedSale)}` : ''}
+                </p>
               </div>
               <button
                 onClick={() => setIsDetailModalOpen(false)}
@@ -739,6 +756,14 @@ export const SalesHistory: React.FC = () => {
                   <span className="text-slate-500">Operator:</span>
                   <div className="font-semibold text-slate-800">{selectedSale.operatorName}</div>
                 </div>
+                {getSaleTerminalLabel(selectedSale) && (
+                  <div>
+                    <span className="text-slate-500">POS Terminal:</span>
+                    <div className="font-mono font-semibold text-slate-800">
+                      {getSaleTerminalLabel(selectedSale)}
+                    </div>
+                  </div>
+                )}
               </div>
 
               {/* Authoritative Return Status Banner if returned */}

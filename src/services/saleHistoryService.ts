@@ -39,6 +39,7 @@ import {
   STOCK_BATCHES_COLLECTION,
 } from './stockBatchService';
 import type { StockBatchDocument } from '../types/database';
+import { roundReturnUnitCost } from '../utils/batchReturnHelpers';
 
 export interface SalesHistoryFilters {
   searchTerm?: string;
@@ -517,9 +518,12 @@ export const processSaleReturnTransaction = async (
       }
     }
 
-    // 1.1b Read Original Sale Document in Transaction
+    // 1.1b Read Original Sale Document in Transaction (authoritative latest items & batchesDepleted)
     const saleRef = doc(db, 'sales', originalSale.id);
     const saleSnap = await txn.get(saleRef);
+    const liveSale: SaleDocument = saleSnap.exists()
+      ? ({ ...(saleSnap.data() as SaleDocument), id: saleSnap.id })
+      : originalSale;
 
     // 1.2 Check idempotency: if this exact returnNo was already committed, fail-safe or return
     const existingReturnSnap = await txn.get(returnDocRef);
@@ -535,7 +539,10 @@ export const processSaleReturnTransaction = async (
     let stockValueDelta = 0;
 
     for (const retItem of activeReturnRequests) {
-      const originalItem = originalSale.items.find((i) => i.productId === retItem.productId)!;
+      const originalItem = liveSale.items.find((i) => i.productId === retItem.productId);
+      if (!originalItem) {
+        throw new Error(`Product ${retItem.productId} was not found on live invoice ${liveSale.invoiceNo}.`);
+      }
       const previouslyReturned = authoritativeReturnedMap.get(retItem.productId) || 0;
       const remainingEligible = originalItem.quantity - previouslyReturned;
 
@@ -550,7 +557,9 @@ export const processSaleReturnTransaction = async (
       const lineRefund = Math.round(unitRefund * retItem.quantity * 100) / 100;
       totalRefund += lineRefund;
 
-      const unitCost = (originalItem as any).costPrice || 0;
+      const rawItemCost = (originalItem as { costPrice?: number }).costPrice;
+      const unitCost =
+        typeof rawItemCost === 'number' && Number.isFinite(rawItemCost) ? rawItemCost : 0;
 
       // Only saleable items are added back to saleable inventory and summary deltas
       if (condition === 'saleable') {
@@ -575,11 +584,11 @@ export const processSaleReturnTransaction = async (
     let customerDocSnap = null;
     let customerRef = null;
 
-    if (originalSale.customerId && input.refundMethod === 'credit_deduction') {
-      customerRef = doc(db, 'customers', originalSale.customerId);
+    if (liveSale.customerId && input.refundMethod === 'credit_deduction') {
+      customerRef = doc(db, 'customers', liveSale.customerId);
       customerDocSnap = await txn.get(customerRef);
       if (!customerDocSnap.exists()) {
-        throw new Error(`Customer "${originalSale.customerId}" record not found.`);
+        throw new Error(`Customer "${liveSale.customerId}" record not found.`);
       }
     }
 
@@ -596,7 +605,7 @@ export const processSaleReturnTransaction = async (
     // 1.6 Read stock batch documents for saleable items (for transactional FIFO restoration)
     const batchSnapshots: Map<string, StockBatchDocument> = new Map();
     for (const retItem of saleableReturnItems) {
-      const origItem = originalSale.items.find((i) => i.productId === retItem.productId);
+      const origItem = liveSale.items.find((i) => i.productId === retItem.productId);
       if (origItem?.batchesDepleted && origItem.batchesDepleted.length > 0) {
         for (const dep of origItem.batchesDepleted) {
           if (!batchSnapshots.has(dep.batchId)) {
@@ -653,8 +662,8 @@ export const processSaleReturnTransaction = async (
     // 2.1b Update Original Sale Document with Return Indicators & Audit Linkage
     const totalReturnedAmt = updatedSummary.totalRefundedAmount;
     const isFullReturn =
-      totalReturnedAmt >= originalSale.grandTotal ||
-      originalSale.items.every((item) => {
+      totalReturnedAmt >= liveSale.grandTotal ||
+      liveSale.items.every((item) => {
         const retQty =
           updatedReturnedItems.find((r) => r.productId === item.productId)?.totalReturnedQuantity || 0;
         return retQty >= item.quantity;
@@ -670,14 +679,53 @@ export const processSaleReturnTransaction = async (
       });
     }
 
-    // 2.2 Create SaleReturn Document
+    // 2.2 Restore FIFO Batches FIRST (so verified restored cost updates SaleReturnItem.originalCostPrice accurately)
+    const nowIso = getSyncedNowISO();
+    for (const retItem of saleableReturnItems) {
+      const origItem = liveSale.items.find((i) => i.productId === retItem.productId);
+      const previouslyReturnedQty = authoritativeReturnedMap.get(retItem.productId) || 0;
+      const maxInvoiceEligibleQty = origItem ? Math.max(0, origItem.quantity - previouslyReturnedQty) : 0;
+      const rawItemCost = (origItem as { costPrice?: number } | undefined)?.costPrice;
+      const verifiedCost =
+        typeof rawItemCost === 'number' && Number.isFinite(rawItemCost) ? rawItemCost : Number.NaN;
+
+      const restoredVal = restoreBatchesInTransaction(
+        txn,
+        retItem.productId,
+        retItem.quantity,
+        origItem?.batchesDepleted,
+        verifiedCost,
+        nowIso,
+        batchSnapshots,
+        returnNo,
+        {
+          previouslyReturnedQty,
+          maxInvoiceEligibleQty,
+          verifiedItemCostPrice:
+            typeof rawItemCost === 'number' && Number.isFinite(rawItemCost) ? rawItemCost : undefined,
+          originalSaleId: liveSale.id,
+          originalInvoiceNo: liveSale.invoiceNo,
+          originalSaleDate: liveSale.saleDate,
+          returnNo,
+          productTitle: origItem?.productName || retItem.productName,
+          mrp: origItem?.originalPrice ?? origItem?.mrp ?? origItem?.unitPrice,
+        }
+      );
+
+      if (retItem.quantity > 0) {
+        retItem.originalCostPrice = roundReturnUnitCost(restoredVal / retItem.quantity);
+      }
+      stockValueDelta += restoredVal;
+    }
+
+    // 2.3 Create SaleReturn Document (after FIFO cost resolution)
     const saleReturnDoc: SaleReturnDocument = {
       id: returnNo,
       returnNo,
-      originalSaleId: originalSale.id,
-      originalInvoiceNo: originalSale.invoiceNo,
-      customerId: originalSale.customerId,
-      customerName: originalSale.customerName,
+      originalSaleId: liveSale.id,
+      originalInvoiceNo: liveSale.invoiceNo,
+      customerId: liveSale.customerId,
+      customerName: liveSale.customerName,
       items: returnItemsResolved,
       productIds: Array.from(new Set(returnItemsResolved.map((i) => i.productId))),
       totalRefundAmount: totalRefund,
@@ -686,11 +734,11 @@ export const processSaleReturnTransaction = async (
       processedByUserId: operatorUserId,
       processedByEmail: operatorEmail,
       returnDate,
-      createdAt: getSyncedNowISO(),
+      createdAt: nowIso,
     };
     txn.set(returnDocRef, saleReturnDoc);
 
-    // 2.3 Restock Product Inventory & Write Stock Movements (ONLY for Saleable Items)
+    // 2.3b Restock Product Inventory & Write Stock Movements (ONLY for Saleable Items)
     for (const { ref: pRef, snap: pSnap, returnItem } of productRefsAndSnaps) {
       if (pSnap.exists()) {
         const pData = pSnap.data() as ProductDocument;
@@ -702,7 +750,7 @@ export const processSaleReturnTransaction = async (
           currentStock: newStock,
           isLowStock: isLow,
           lastReturnNo: returnNo, // Audit linkage matching security rules
-          updatedAt: getSyncedNowISO(),
+          updatedAt: nowIso,
         });
 
         // Stock Movement audit entry
@@ -718,28 +766,10 @@ export const processSaleReturnTransaction = async (
           reason: 'customer_return',
           referenceDocId: returnNo,
           recordedByUserId: operatorUserId,
-          createdAt: getSyncedNowISO(),
+          createdAt: nowIso,
         };
         txn.set(movementRef, movement);
       }
-    }
-
-    // 2.3b Restore FIFO Batches (ONLY for Saleable Items)
-    const nowIso = getSyncedNowISO();
-    for (const retItem of saleableReturnItems) {
-      const origItem = originalSale.items.find((i) => i.productId === retItem.productId);
-      const fallbackCost = (origItem as any)?.costPrice || 0;
-      const restoredVal = restoreBatchesInTransaction(
-        txn,
-        retItem.productId,
-        retItem.quantity,
-        origItem?.batchesDepleted,
-        fallbackCost,
-        nowIso,
-        batchSnapshots,
-        returnNo
-      );
-      stockValueDelta += restoredVal;
     }
 
     // 2.4 Credit Deduction: Adjust Customer Balance & Ledger

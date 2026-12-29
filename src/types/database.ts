@@ -313,9 +313,12 @@ export interface StockBatchDocument {
   publisherDiscountPercent: number; // Publisher discount % for this purchase
   unitCost: number; // Actual purchase unit cost
   totalCost: number; // quantityPurchased * unitCost
-  batchType: 'purchase' | 'opening'; // Source indicator
+  batchType: 'purchase' | 'opening' | 'return'; // Source indicator
   lastSaleId?: string; // Audit linkage to atomic sale doc for security rules & traceability
   lastReturnNo?: string; // Audit linkage to atomic return doc for security rules & traceability
+  linkedSaleId?: string; // Audit linkage for return cost layer
+  linkedInvoiceNo?: string; // Original sale invoice number for return cost layer
+  linkedReturnNo?: string; // Return document number creating this layer
   createdAt: string;
   updatedAt: string;
 }

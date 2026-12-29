@@ -13,6 +13,10 @@ import type {
   SaleItemBatchDepletion,
   ProductDocument,
 } from '../types/database';
+import {
+  planBatchRestoration,
+  type PlanBatchRestorationOptions,
+} from '../utils/batchReturnHelpers';
 
 export const roundMoney = (val: number): number =>
   Math.round(((Number(val) || 0) + Number.EPSILON * Math.max(1, Math.abs(Number(val) || 0))) * 100) / 100;
@@ -387,58 +391,61 @@ export const restoreBatchesInTransaction = (
   fallbackCost: number,
   now: string,
   batchSnapshotMap?: Map<string, StockBatchDocument>,
-  lastReturnNo?: string
+  lastReturnNo?: string,
+  options?: PlanBatchRestorationOptions & {
+    productTitle?: string;
+    mrp?: number;
+    publisherDiscountPercent?: number;
+  }
 ): number => {
-  let qtyToRestore = Math.floor(Number(returnQty));
-  if (qtyToRestore <= 0) return 0;
+  const snapshotMap = batchSnapshotMap ?? new Map<string, StockBatchDocument>();
+  const plan = planBatchRestoration({
+    productId,
+    returnQty,
+    originalDepletions,
+    fallbackCost,
+    batchSnapshotMap: snapshotMap,
+    options: {
+      ...options,
+      returnNo: options?.returnNo ?? lastReturnNo,
+    },
+  });
 
-  let restoredValue = 0;
+  if (plan.totalRestoredQty <= 0) return 0;
 
-  // 1. If original sale recorded the exact batches depleted, restore in reverse order (LIFO reversal)
-  if (originalDepletions && originalDepletions.length > 0) {
-    const reversed = [...originalDepletions].reverse();
-
-    // Pre-validate total available headroom across all original depletions to prevent partial mutations
-    let totalHeadroom = 0;
-    for (const dep of reversed) {
-      const currentBatch = batchSnapshotMap?.get(dep.batchId);
-      const currentRemaining = currentBatch ? Number(currentBatch.remainingQuantity) || 0 : 0;
-      const quantityPurchased = currentBatch ? Number(currentBatch.quantityPurchased) || 0 : 0;
-      const maxCap = quantityPurchased > 0 ? quantityPurchased : (currentRemaining + dep.quantity);
-      totalHeadroom += Math.max(0, maxCap - currentRemaining);
+  // PASS 1: Increment existing original depleted batches strictly within safe headroom
+  for (const inc of plan.batchIncrements) {
+    const batchRef = doc(db!, STOCK_BATCHES_COLLECTION, inc.batchId);
+    const updateData: Record<string, unknown> = {
+      remainingQuantity: inc.newRemaining,
+      updatedAt: now,
+    };
+    if (lastReturnNo) {
+      updateData.lastReturnNo = lastReturnNo;
     }
 
-    if (qtyToRestore > totalHeadroom) {
-      throw new Error(
-        `Multi-batch return error for product ${productId}: Cannot restore ${returnQty} units. Total available headroom across original depleted batches is only ${totalHeadroom} units; ${qtyToRestore - totalHeadroom} units remain unallocated.`
-      );
-    }
+    transaction.update(batchRef, updateData);
 
-    for (const dep of reversed) {
-      if (qtyToRestore <= 0) break;
-
-      const batchRef = doc(db!, STOCK_BATCHES_COLLECTION, dep.batchId);
-      const cost = Number(dep.unitCost) || fallbackCost;
-      const currentBatch = batchSnapshotMap?.get(dep.batchId);
-      const currentRemaining = currentBatch ? Number(currentBatch.remainingQuantity) || 0 : 0;
-      const quantityPurchased = currentBatch ? Number(currentBatch.quantityPurchased) || 0 : 0;
-
-      // Available headroom in this batch: cannot exceed quantityPurchased
-      const maxCap = quantityPurchased > 0 ? quantityPurchased : (currentRemaining + dep.quantity);
-      const availableHeadroom = Math.max(0, maxCap - currentRemaining);
-
-      if (availableHeadroom <= 0) {
-        // This batch is already at full capacity; proceed to earlier batches
-        continue;
+    const existingBatch = snapshotMap.get(inc.batchId);
+    if (existingBatch) {
+      existingBatch.remainingQuantity = inc.newRemaining;
+      existingBatch.updatedAt = now;
+      if (lastReturnNo) {
+        existingBatch.lastReturnNo = lastReturnNo;
       }
+    }
+  }
 
-      // Calculate actual units added to this batch
-      const actualAdded = Math.min(qtyToRestore, availableHeadroom);
-      if (actualAdded <= 0) continue;
+  // PASS 2: Restore remaining units into linked Return Cost Layer (or opening batch for legacy sales)
+  for (const layer of plan.linkedReturnLayers) {
+    if (layer.batchId.startsWith('LEGACY_OPEN_')) {
+      const openingBatchId = getOpeningStockBatchId(productId);
+      const openingBatchRef = doc(db!, STOCK_BATCHES_COLLECTION, openingBatchId);
+      const currentOpening = snapshotMap.get(openingBatchId);
+      const currentRemaining = currentOpening ? Number(currentOpening.remainingQuantity) || 0 : 0;
+      const newRemaining = currentRemaining + layer.quantity;
 
-      const newRemaining = currentRemaining + actualAdded;
-
-      const updateData: any = {
+      const updateData: Record<string, unknown> = {
         remainingQuantity: newRemaining,
         updatedAt: now,
       };
@@ -446,76 +453,71 @@ export const restoreBatchesInTransaction = (
         updateData.lastReturnNo = lastReturnNo;
       }
 
-      transaction.update(batchRef, updateData);
-
-      if (currentBatch) {
-        currentBatch.remainingQuantity = newRemaining;
+      if (currentOpening) {
+        transaction.update(openingBatchRef, updateData);
+        currentOpening.remainingQuantity = newRemaining;
+        currentOpening.updatedAt = now;
+        if (lastReturnNo) {
+          currentOpening.lastReturnNo = lastReturnNo;
+        }
+      } else {
+        const openingBatchDoc: StockBatchDocument = {
+          id: openingBatchId,
+          productId,
+          productTitle: options?.productTitle || 'Restored Opening Stock',
+          purchaseId: 'OPENING_STOCK',
+          purchaseInvoiceNo: 'OPENING_STOCK',
+          purchaseDate: getBusinessTodayYMD(),
+          quantityPurchased: newRemaining,
+          remainingQuantity: newRemaining,
+          mrp: options?.mrp ?? layer.unitCost,
+          publisherDiscountPercent: options?.publisherDiscountPercent ?? 0,
+          unitCost: layer.unitCost,
+          totalCost: roundMoney(newRemaining * layer.unitCost),
+          batchType: 'opening',
+          lastReturnNo,
+          createdAt: now,
+          updatedAt: now,
+        };
+        transaction.set(openingBatchRef, openingBatchDoc, { merge: true });
+        snapshotMap.set(openingBatchId, openingBatchDoc);
       }
-
-      // Increase restoredValue only by actualAdded multiplied by the original batch unit cost
-      restoredValue = roundMoney(restoredValue + actualAdded * cost);
-
-      // Decrease qtyToRestore only by actualAdded
-      qtyToRestore -= actualAdded;
+      continue;
     }
 
-    // Fail-safe: If any quantity remains unallocated after checking all original depletions,
-    // throw an explicit error rather than silently reporting a partial/incomplete restoration
-    if (qtyToRestore > 0) {
-      throw new Error(
-        `Multi-batch return error for product ${productId}: Cannot restore ${returnQty} units. All original depleted batches have reached maximum intake capacity; ${qtyToRestore} units remain unallocated.`
-      );
-    }
-  } else {
-    // 2. Legacy sale without batch records: restore to opening stock batch
-    const openingBatchId = getOpeningStockBatchId(productId);
-    const openingBatchRef = doc(db!, STOCK_BATCHES_COLLECTION, openingBatchId);
-    const cost = fallbackCost;
-    const currentOpening = batchSnapshotMap?.get(openingBatchId);
-    const currentRemaining = currentOpening ? Number(currentOpening.remainingQuantity) || 0 : 0;
-    const newRemaining = currentRemaining + qtyToRestore;
-
-    const updateData: any = {
-      remainingQuantity: newRemaining,
+    const returnBatchRef = doc(db!, STOCK_BATCHES_COLLECTION, layer.batchId);
+    const existingLayer = snapshotMap.get(layer.batchId);
+    const returnBatchDoc: StockBatchDocument = {
+      id: layer.batchId,
+      productId,
+      productTitle: options?.productTitle || 'Sales Return Restored Stock',
+      purchaseId: options?.originalSaleId
+        ? `SALE_RET_${options.originalSaleId}`
+        : `SALE_RET_${lastReturnNo || 'ADJ'}`,
+      purchaseInvoiceNo: options?.originalInvoiceNo || `RET_${lastReturnNo || 'ADJ'}`,
+      purchaseDate: options?.originalSaleDate || getBusinessTodayYMD(),
+      quantityPurchased: (existingLayer ? Number(existingLayer.quantityPurchased) || 0 : 0) + layer.quantity,
+      remainingQuantity: (existingLayer ? Number(existingLayer.remainingQuantity) || 0 : 0) + layer.quantity,
+      mrp: options?.mrp ?? layer.unitCost,
+      publisherDiscountPercent: options?.publisherDiscountPercent ?? 0,
+      unitCost: layer.unitCost,
+      totalCost: roundMoney(
+        ((existingLayer ? Number(existingLayer.totalCost) || 0 : 0) + layer.totalCost)
+      ),
+      batchType: 'return',
+      lastReturnNo,
+      linkedSaleId: options?.originalSaleId,
+      linkedInvoiceNo: options?.originalInvoiceNo,
+      linkedReturnNo: lastReturnNo,
+      createdAt: existingLayer?.createdAt || now,
       updatedAt: now,
     };
-    if (lastReturnNo) {
-      updateData.lastReturnNo = lastReturnNo;
-    }
 
-    if (currentOpening) {
-      transaction.update(openingBatchRef, updateData);
-      currentOpening.remainingQuantity = newRemaining;
-    } else {
-      const openingBatchDoc: StockBatchDocument = {
-        id: openingBatchId,
-        productId,
-        productTitle: 'Restored Opening Stock',
-        purchaseId: 'OPENING_STOCK',
-        purchaseInvoiceNo: 'OPENING_STOCK',
-        purchaseDate: getBusinessTodayYMD(),
-        quantityPurchased: newRemaining,
-        remainingQuantity: newRemaining,
-        mrp: cost,
-        publisherDiscountPercent: 0,
-        unitCost: cost,
-        totalCost: roundMoney(newRemaining * cost),
-        batchType: 'opening',
-        lastReturnNo,
-        createdAt: now,
-        updatedAt: now,
-      };
-      transaction.set(openingBatchRef, openingBatchDoc, { merge: true });
-      if (batchSnapshotMap) {
-        batchSnapshotMap.set(openingBatchId, openingBatchDoc);
-      }
-    }
-
-    restoredValue = roundMoney(qtyToRestore * cost);
-    qtyToRestore = 0;
+    transaction.set(returnBatchRef, returnBatchDoc, { merge: true });
+    snapshotMap.set(layer.batchId, returnBatchDoc);
   }
 
-  return restoredValue;
+  return plan.totalRestoredValue;
 };
 
 /**

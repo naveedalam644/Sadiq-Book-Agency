@@ -21,6 +21,7 @@ import { formatDate, amountToWords, formatInvoiceDisplay, getInvoiceBusinessDate
 import { shouldShowItemDiscountPercentage, formatSaleItemDiscountPercent } from '../utils/invoiceDiscountDisplay';
 import { WhatsAppIcon } from '../components/common/WhatsAppIcon';
 import { generateInvoiceQrDataUrl } from '../utils/qrCodeHelper';
+import { getSaleTerminalLabel } from '../utils/posTerminalHelpers';
 
 export const PublicInvoiceView: React.FC = () => {
   const { invoiceNo } = useParams<{ invoiceNo: string }>();
@@ -218,6 +219,11 @@ export const PublicInvoiceView: React.FC = () => {
                 <FileText className="w-4 h-4 text-[#071F49]" />
                 <span className="text-slate-500">Invoice Number:</span>
                 <span className="font-mono font-black text-slate-900 text-sm">{formattedInvoiceNo}</span>
+                {getSaleTerminalLabel(sale) && (
+                  <span className="text-[10px] font-medium text-slate-500 bg-white border border-slate-200 px-1.5 py-0.5 rounded leading-none">
+                    {getSaleTerminalLabel(sale)}
+                  </span>
+                )}
               </div>
               <div className="flex items-center gap-2">
                 <Calendar className="w-4 h-4 text-[#071F49]" />
