@@ -655,6 +655,9 @@ export const resolvePrintExtraDiscountSummary = (
     amount: number;
   }> = [];
 
+  const cleanFilterFrom = (filters.fromDate || '').split('T')[0];
+  const cleanFilterTo = (filters.toDate || '').split('T')[0];
+
   for (const adj of historyList || []) {
     const dedupKey = adj.id || adj.adjustmentNo || adj.adjustmentSessionId;
     if (dedupKey) {
@@ -668,8 +671,10 @@ export const resolvePrintExtraDiscountSummary = (
     }
 
     // Date period overlap check (`[adj.fromDate, adj.toDate]` must intersect `[filters.fromDate, filters.toDate]`)
-    if (filters.fromDate && adj.toDate && adj.toDate < filters.fromDate) continue;
-    if (filters.toDate && adj.fromDate && adj.fromDate > filters.toDate) continue;
+    const adjFrom = (adj.fromDate || '').split('T')[0];
+    const adjTo = (adj.toDate || '').split('T')[0];
+    if (cleanFilterFrom && adjTo && adjTo < cleanFilterFrom) continue;
+    if (cleanFilterTo && adjFrom && adjFrom > cleanFilterTo) continue;
 
     // Require invoice overlap whenever both records track matched invoice numbers
     if (
