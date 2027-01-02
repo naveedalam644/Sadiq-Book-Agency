@@ -84,6 +84,7 @@ import {
   type InvoicePaymentTreatment,
 } from '../../utils/invoiceEditHelpers';
 import { buildCustomerLedgerPrintHtml } from '../../utils/customerLedgerPrintHelpers';
+import { shouldShowItemDiscountPercentage } from '../../utils/invoiceDiscountDisplay';
 
 export interface CustomerDetailModalProps {
   isOpen: boolean;
@@ -1567,7 +1568,13 @@ export const CustomerDetailModal: React.FC<CustomerDetailModalProps> = ({
                             {formatDate(getInvoiceBusinessDate(inv.sale))}
                           </td>
                           <td className="px-3 py-2.5 text-right font-mono font-bold text-slate-800">
-                            {formatCurrency(inv.sale.grandTotal)}
+                            <div>{formatCurrency(inv.sale.grandTotal)}</div>
+                            {shouldShowItemDiscountPercentage(inv.sale) &&
+                              (Number(inv.sale.totalDiscount) || 0) > 0 && (
+                                <div className="text-[10px] font-semibold text-emerald-700">
+                                  Disc: -{formatCurrency(inv.sale.totalDiscount)}
+                                </div>
+                              )}
                           </td>
                           <td className="px-3 py-2.5 text-right font-mono font-bold text-emerald-700">
                             {formatCurrency(inv.allocatedPayments)}

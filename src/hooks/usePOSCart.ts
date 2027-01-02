@@ -372,7 +372,7 @@ export const usePOSCart = (options: UsePOSCartOptions = {}) => {
           const restoredShowDisc =
             typeof parsed.showDiscountPercent === 'boolean'
               ? parsed.showDiscountPercent
-              : restoredType === 'wholesaler' || Boolean(restoredSub);
+              : restoredType === 'wholesaler' || restoredType === 'marketshop' || Boolean(restoredSub);
           const restoredPayMethod = parsed.paymentMethod || 'cash';
           const restoredCash = parsed.cashTendered ?? '';
           const restoredManualCash = Boolean(parsed.isManualCashTendered);
@@ -466,7 +466,7 @@ export const usePOSCart = (options: UsePOSCartOptions = {}) => {
             const sShowDisc =
               typeof parsed.showDiscountPercent === 'boolean'
                 ? parsed.showDiscountPercent
-                : sType === 'wholesaler' || Boolean(sSub);
+                : sType === 'wholesaler' || sType === 'marketshop' || Boolean(sSub);
             const sPay = parsed.paymentMethod || 'cash';
             const sCash = parsed.cashTendered ?? '';
             const sManualCash = Boolean(parsed.isManualCashTendered);
@@ -1354,7 +1354,7 @@ export const usePOSCart = (options: UsePOSCartOptions = {}) => {
     setCartError(null);
 
     const resolvedType = targetType || (newCustomer ? newCustomer.type : 'parchon');
-    const defaultShowDisc = resolvedType === 'wholesaler';
+    const defaultShowDisc = resolvedType === 'wholesaler' || resolvedType === 'marketshop';
     activeExtrasRef.current = {
       ...activeExtrasRef.current,
       selectedSubAccount: null,
@@ -1461,7 +1461,7 @@ export const usePOSCart = (options: UsePOSCartOptions = {}) => {
     }
 
     // 3. Reset in-memory cart state cleanly
-    const defaultShowDisc = customerType === 'wholesaler';
+    const defaultShowDisc = customerType === 'wholesaler' || customerType === 'marketshop';
     activeExtrasRef.current = {
       selectedSubAccount: null,
       showDiscountPercent: defaultShowDisc,

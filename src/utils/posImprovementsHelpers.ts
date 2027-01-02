@@ -233,7 +233,7 @@ export const restoreBillFromHeldList = <TItem extends HeldBillItemSnapshot>(
   const defaultShowDisc =
     typeof target.showDiscountPercent === 'boolean'
       ? target.showDiscountPercent
-      : restoredType === 'wholesaler' || Boolean(target.selectedSubAccount);
+      : restoredType === 'wholesaler' || restoredType === 'marketshop' || Boolean(target.selectedSubAccount);
 
   return {
     success: true,

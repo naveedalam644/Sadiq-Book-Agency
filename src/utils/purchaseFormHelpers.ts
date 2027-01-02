@@ -275,6 +275,8 @@ export const getClassSortRank = (item?: Partial<ProductDocument> | string | null
     if (/\b(?:class|grade|book|part)?\s*eight\b/i.test(lower)) return 80;
     if (/\b(?:class|grade|book|part)?\s*nine\b/i.test(lower)) return 90;
     if (/\b(?:class|grade|book|part)?\s*ten\b/i.test(lower)) return 100;
+    if (/\b(?:class|grade|book|part)?\s*eleven\b/i.test(lower)) return 110;
+    if (/\b(?:class|grade|book|part)?\s*twelve\b/i.test(lower)) return 120;
   }
 
   return 999;
@@ -282,7 +284,7 @@ export const getClassSortRank = (item?: Partial<ProductDocument> | string | null
 
 /**
  * Compare two products by natural academic class sequence:
- * Playgroup -> Nursery -> Prep / KG -> Class 1 -> Class 2 -> ... -> Class 10.
+ * Playgroup -> Nursery -> Prep / KG -> Class 1 -> Class 2 -> ... -> Class 12.
  * Ties are broken by series name, then title, then SKU.
  */
 export const compareProductsByClassSequence = (

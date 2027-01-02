@@ -540,6 +540,7 @@ export const CustomerBillModal: React.FC<CustomerBillModalProps> = ({
         saleDate: billDate,
         customDueDate: isCredit ? dueDate : undefined,
         creditLimitOverride,
+        showDiscountOnInvoice: customer.type === 'wholesaler' || customer.type === 'marketshop',
         notes: notes.trim() || undefined,
       };
 

@@ -37,6 +37,8 @@ export const STANDARD_CLASSES = [
   'Class 8',
   'Class 9',
   'Class 10',
+  'Class 11',
+  'Class 12',
 ] as const;
 
 export const COMMON_SUBJECTS = [
